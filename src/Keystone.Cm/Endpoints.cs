@@ -40,7 +40,10 @@ public sealed record MoveRequest(Guid ParentId, int? Index, bool KeepUrls = true
 public sealed record SortRequest(IReadOnlyList<Guid> Order);
 public sealed record ScheduleRequest(Guid ItemId, string Action, DateTime RunAtUtc, bool Deep, IReadOnlyList<string>? Languages);
 public sealed record PublishRequest(Guid ItemId, bool Deep, bool Related, List<string> Languages);
-public sealed record AddFieldRequest(string Section, string Name, string Type, string? Source, string? StandardValue);
+public sealed record AddFieldRequest(string Section, string Name, string Type, string? Source, string? StandardValue, string? Sharing = null);
+public sealed record UpdateFieldRequest(string Type, string? Source, string? Sharing, string? StandardValue);
+public sealed record TemplateLayoutRequest(LayoutDefinition? Layout);
+public sealed record CreateDatasourceRequest(string Rendering, string Name, string? Lang);
 public sealed record SimulatedVisitor(string? Device, string? Country, string? Referrer, string? Query, string? LocalTime,
     List<Guid>? Goals, List<Guid>? Pages, List<Guid>? Campaigns);
 public sealed record PersonalizationTestRequest(string Rendering, List<Keystone.Core.Personalization.PersonalizationRule> Rules, SimulatedVisitor Visitor);
@@ -339,10 +342,21 @@ public static class CmEndpoints
         cm.MapGet("/personalization/options", (Keystone.Core.Personalization.PersonalizationOptions popts) =>
             Results.Ok(new { popts.TimeZone, enabled = popts.Enabled }));
 
-        cm.MapPut("/items/{id:guid}/layout", async (Guid id, LayoutDefinition layout, ClaimsPrincipal p, ContentService content, CancellationToken ct) =>
+        // shared=true (default): the layout every language and version shares. shared=false: one version's final layout
+        // (lang, version = latest if left out); an approved version gets a new Draft first, and its number comes back.
+        cm.MapPut("/items/{id:guid}/layout", async (Guid id, string? lang, int? version, bool? shared, LayoutDefinition layout, ClaimsPrincipal p, ContentService content, CancellationToken ct) =>
         {
-            await content.UpdateLayoutAsync(p.Ctx(), id, layout, ct);
-            return Results.NoContent();
+            var saved = await content.UpdateLayoutAsync(p.Ctx(), id, layout, lang, version, shared ?? true, ct);
+            return Results.Ok(new { version = saved });
+        });
+
+        // Datasources a rendering can use on this page (its location first), and creating one in that location.
+        cm.MapGet("/items/{id:guid}/datasources", async (Guid id, string rendering, ClaimsPrincipal p, ContentService content, CancellationToken ct) =>
+            await content.DatasourceOptionsAsync(p.Ctx(), id, rendering, ct));
+        cm.MapPost("/items/{id:guid}/datasources", async (Guid id, CreateDatasourceRequest req, ClaimsPrincipal p, ContentService content, KeystoneOptions o, CancellationToken ct) =>
+        {
+            var item = await content.CreateDatasourceAsync(p.Ctx(), id, req.Rendering, req.Name, req.Lang ?? o.DefaultLanguage, ct);
+            return Results.Ok(new { item.Id, item.Name, item.Path });
         });
 
         // Layout Service JSON for previews and the Experience Editor.
@@ -393,11 +407,20 @@ public static class CmEndpoints
         });
 
         // ---------------------------------------------------------------- layout metadata
-        cm.MapGet("/layout/meta", async (LayoutRegistry layouts, CancellationToken ct) => new
+        cm.MapGet("/layout/meta", async (LayoutRegistry layouts, TemplateService templates, CancellationToken ct) =>
         {
-            renderings = await layouts.RenderingsAsync(ct),
-            placeholders = await layouts.PlaceholderRulesAsync(ct),
-            layouts = new[] { "Main Layout", "Landing Layout" }
+            var renderings = await layouts.RenderingsAsync(ct);
+            // Typed parameters: the fields of each rendering's parameters template, with their standard values.
+            var parameters = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in renderings.Where(r => r.ParametersTemplate is { Length: > 0 }))
+                if (await templates.FindByNameAsync(r.ParametersTemplate!, ct) is { } pt)
+                {
+                    var list = new List<object>();
+                    foreach (var f in await templates.FieldsAsync(pt.Id, ct))
+                        list.Add(new { f.Name, f.Type, f.Source, standardValue = await templates.StandardValueAsync(pt.Id, f.Name, ct) });
+                    parameters[r.Name] = list;
+                }
+            return Results.Ok(new { renderings, placeholders = await layouts.PlaceholderRulesAsync(ct), layouts = new[] { "Main Layout", "Landing Layout" }, parameters });
         });
 
         // ---------------------------------------------------------------- templates (Admin)
@@ -410,7 +433,7 @@ public static class CmEndpoints
                 list.Add(new
                 {
                     t.Id, t.Name, baseTemplates = t.Definition.BaseTemplates, t.Definition.Workflow, t.Definition.InsertOptions,
-                    standardValues = t.Definition.StandardValues, fields = await templates.FieldsAsync(t.Id, ct),
+                    standardValues = t.Definition.StandardValues, fields = await templates.FieldsAsync(t.Id, ct), layout = t.Definition.DefaultLayout,
                     usedBy = items.Count(i => i.TemplateId == t.Id)
                 });
             return list;
@@ -427,9 +450,23 @@ public static class CmEndpoints
         });
         cm.MapPost("/templates/{id:guid}/fields", async (Guid id, AddFieldRequest req, ClaimsPrincipal p, TemplateAdminService admin, CancellationToken ct) =>
         {
-            var t = await admin.AddFieldAsync(p.Ctx(), id, req.Section, req.Name, req.Type, req.Source, req.StandardValue, ct);
+            var t = await admin.AddFieldAsync(p.Ctx(), id, req.Section, req.Name, req.Type, req.Source, req.StandardValue, req.Sharing, ct);
             return Results.Ok(new { t.Id, t.Name });
         });
+        cm.MapPut("/templates/{id:guid}/fields/{name}", async (Guid id, string name, UpdateFieldRequest req, ClaimsPrincipal p, TemplateAdminService admin, CancellationToken ct) =>
+        {
+            var t = await admin.UpdateFieldAsync(p.Ctx(), id, name, req.Type, req.Source, req.Sharing, req.StandardValue, ct);
+            return Results.Ok(new { t.Id, t.Name });
+        });
+        // The template's layout: pages of it inherit this and keep only their own changes. Body null = no template layout.
+        cm.MapPut("/templates/{id:guid}/layout", async (Guid id, TemplateLayoutRequest req, ClaimsPrincipal p, TemplateAdminService admin, CancellationToken ct) =>
+        {
+            var t = await admin.SetLayoutAsync(p.Ctx(), id, req.Layout, ct);
+            return Results.Ok(new { t.Id, t.Name, layout = t.Definition.DefaultLayout });
+        });
+        // Template changes (standard values, layout, shared fields) reach the live site when its pages are rebuilt.
+        cm.MapPost("/templates/{id:guid}/publish", async (Guid id, ClaimsPrincipal p, PublishService publisher, CancellationToken ct) =>
+            Results.Ok(new { rebuilt = await publisher.PublishTemplateAsync(p.Ctx(), id, ct) }));
 
         // ---------------------------------------------------------------- security (Admin)
         cm.MapGet("/security/{itemId:guid}", async (Guid itemId, ClaimsPrincipal p, AccessService access, IKeystoneStore store, ItemTree tree, CancellationToken ct) =>

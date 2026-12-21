@@ -189,6 +189,8 @@ using (var scope = app.Services.CreateScope())
     seeded |= await scope.ServiceProvider.GetRequiredService<FolderSetup>().EnsureAsync();
     // ...and the dictionary (translatable front-end phrases) under /keystone/dictionary.
     seeded |= await scope.ServiceProvider.GetRequiredService<DictionarySetup>().EnsureAsync();
+    // ...and container renderings, typed parameters and datasource locations; whole layouts become changes over the template's.
+    seeded |= await scope.ServiceProvider.GetRequiredService<LayoutSetup>().EnsureAsync();
     // ...and site definitions under /keystone/sites (multi-site), then load them.
     seeded |= await scope.ServiceProvider.GetRequiredService<SiteSetup>().EnsureAsync();
     await scope.ServiceProvider.GetRequiredService<SiteService>().RefreshMasterAsync();

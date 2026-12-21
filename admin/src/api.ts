@@ -8,7 +8,9 @@ export interface Config { languages: string[]; defaultLanguage: string; siteRoot
   goalsRootId: string | null; campaignsRootId: string | null; goalTemplateId: string; campaignTemplateId: string }
 export interface TreeNode { id: string; name: string; templateId: string; templateName: string; hasChildren: boolean; latestState: WorkflowState; hasRules: boolean }
 export interface VersionInfo { number: number; state: WorkflowState; updatedBy: string; updatedUtc: string; publishable: boolean }
-export interface FieldValue { section: string; name: string; type: string; source: string | null; definedOn: string; definedOnName: string; value: string; isStandardValue: boolean; standardValue: string | null }
+export interface FieldValue { section: string; name: string; type: string; source: string | null; definedOn: string; definedOnName: string; value: string; isStandardValue: boolean; standardValue: string | null;
+  /** versioned (per version), unversioned (one value per language) or shared (one value for every language). */
+  sharing: 'versioned' | 'unversioned' | 'shared' }
 export interface NamedRef { id: string; name: string }
 export interface WorkflowEvent { action: string; user: string; utc: string; version: number }
 export interface RuleCondition { type: string; value: string; not: boolean }
@@ -22,10 +24,22 @@ export interface ItemDetail {
   insertOptions: NamedRef[]; layout: LayoutDefinition | null; route: string | null;
   publish: { liveVersion: number | null; publishableVersion: number | null; summary: string }; hasRules: boolean;
   languagesWithVersions: string[]; breadcrumb: NamedRef[];
+  /** The shared layout (template + the item's shared changes); layout = that + this version's final changes. */
+  sharedLayout?: LayoutDefinition | null;
+  /** Where each rendering comes from: template, shared or version (by uid). */
+  layoutOrigins?: Record<string, LayoutOrigin> | null; sharedOrigins?: Record<string, LayoutOrigin> | null;
 }
-export interface RenderingDef { itemId: string; name: string; componentName: string; datasourceTemplate: string | null }
+export type LayoutOrigin = 'template' | 'shared' | 'version';
+/** Which layout a save changes: the shared one (every language and version) or one version's final layout. */
+export interface LayoutTarget { shared: boolean; lang?: string; version?: number | null }
+export interface RenderingDef { itemId: string; name: string; componentName: string; datasourceTemplate: string | null;
+  /** A container's own placeholders (keys on the page are name-{uid}). */
+  placeholders: string[]; parametersTemplate: string | null; datasourceLocation: string | null }
+export interface ParameterField { name: string; type: string; source: string | null; standardValue: string | null }
+export interface DatasourceOptions { location: string | null; locationExists: boolean; template: string | null; templateId: string | null; canCreate: boolean;
+  items: { id: string; name: string; path: string; inLocation: boolean }[] }
 export interface PlaceholderRule { itemId: string | null; key: string; allowed: string[]; max: number; editable: boolean }
-export interface LayoutMeta { renderings: RenderingDef[]; placeholders: PlaceholderRule[]; layouts: string[] }
+export interface LayoutMeta { renderings: RenderingDef[]; placeholders: PlaceholderRule[]; layouts: string[]; parameters?: Record<string, ParameterField[]> }
 export interface UserView { id: string; userName: string; fullName: string; email: string; role: Role; enabled: boolean; createdUtc: string; sites: string[] }
 export interface SiteView { id: string | null; name: string; siteId: string; homeId: string | null; homePath: string; hosts: string[]; url: string; isDefault: boolean; live: boolean;
   languages: string[]; defaultLanguage: string; allLanguages: boolean }
@@ -48,7 +62,8 @@ export interface SecurityRow { account: string; label: string; role: Role; rule:
 export interface SecurityView { rows: SecurityRow[]; users: { id: string; fullName: string; role: Role }[] }
 export interface TemplateView {
   id: string; name: string; baseTemplates: string[]; workflow: boolean; insertOptions: string[]; standardValues: Record<string, string>;
-  fields: { section: string; name: string; type: string; source: string | null; definedOn: string; definedOnName: string }[]; usedBy: number;
+  fields: { section: string; name: string; type: string; source: string | null; definedOn: string; definedOnName: string; sharing: string }[]; usedBy: number;
+  layout: LayoutDefinition | null;
 }
 export interface AliasView { id: string; alias: string; redirect: boolean; live: boolean; folder: string }
 export interface AliasFolder { id: string; path: string }
@@ -117,7 +132,11 @@ export const api = {
   restoreVersion: (id: string, language: string, from: number) => request<{ version: number }>('POST', `/items/${id}/versions`, { language, empty: false, restoreFrom: from }),
   workflow: (id: string, language: string, version: number, action: string) =>
     request<{ state: WorkflowState }>('POST', `/items/${id}/workflow`, { language, version, action }),
-  saveLayout: (id: string, layout: LayoutDefinition) => request<void>('PUT', `/items/${id}/layout`, layout),
+  saveLayout: (id: string, layout: LayoutDefinition, t: LayoutTarget = { shared: true }) =>
+    request<{ version: number | null }>('PUT', `/items/${id}/layout` + q({ shared: String(t.shared), lang: t.shared ? null : t.lang, version: t.shared ? null : t.version }), layout),
+  datasources: (id: string, rendering: string) => request<DatasourceOptions>('GET', `/items/${id}/datasources` + q({ rendering })),
+  createDatasource: (id: string, rendering: string, name: string, lang: string) =>
+    request<{ id: string; name: string; path: string }>('POST', `/items/${id}/datasources`, { rendering, name, lang }),
   render: (id: string, lang: string, db: 'master' | 'web', version?: number | null) =>
     request<any>('GET', `/items/${id}/render` + q({ lang, db, version })),
   pages: () => request<PageRef[]>('GET', '/items/pages'),
@@ -134,8 +153,12 @@ export const api = {
     request<{ id: string; name: string }>('POST', '/templates', t),
   templateSettings: (id: string, s: { baseTemplates: string[]; workflow: boolean; insertOptions: string[] }) =>
     request<{ id: string }>('PUT', `/templates/${id}/settings`, s),
-  addField: (templateId: string, f: { section: string; name: string; type: string; source?: string; standardValue?: string }) =>
+  addField: (templateId: string, f: { section: string; name: string; type: string; source?: string; standardValue?: string; sharing?: string }) =>
     request<void>('POST', `/templates/${templateId}/fields`, f),
+  updateField: (templateId: string, name: string, f: { type: string; source: string | null; sharing: string; standardValue: string | null }) =>
+    request<void>('PUT', `/templates/${templateId}/fields/${encodeURIComponent(name)}`, f),
+  templateLayout: (templateId: string, layout: LayoutDefinition | null) => request<{ layout: LayoutDefinition | null }>('PUT', `/templates/${templateId}/layout`, { layout }),
+  publishTemplate: (templateId: string) => request<{ rebuilt: number }>('POST', `/templates/${templateId}/publish`, {}),
 
   security: (itemId: string) => request<SecurityView>('GET', `/security/${itemId}`),
   saveSecurity: (itemId: string, rules: RuleDto[]) => request<void>('PUT', `/security/${itemId}`, { rules }),

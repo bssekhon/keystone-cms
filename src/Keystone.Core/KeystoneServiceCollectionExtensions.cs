@@ -57,6 +57,7 @@ public static class KeystoneServiceCollectionExtensions
         services.AddSingleton<AliasSetup>();
         services.AddSingleton<FolderSetup>();
         services.AddSingleton<DictionarySetup>();
+        services.AddSingleton<LayoutSetup>();
         services.AddSingleton<SiteSetup>();
         services.AddSingleton<SiteService>();
         services.AddSingleton<StructureService>();
@@ -104,7 +105,7 @@ public static class KeystoneServiceCollectionExtensions
 }
 
 /// <summary>Fills the in-memory search index from the store (development only; Solr keeps its own data).</summary>
-public sealed class SearchBootstrapper(IKeystoneStore store, ISearchIndex search, SearchDocumentFactory docs, ILogger<SearchBootstrapper> log)
+public sealed class SearchBootstrapper(IKeystoneStore store, ISearchIndex search, SearchDocumentFactory docs, Keystone.Core.Services.TemplateService templates, ILogger<SearchBootstrapper> log)
 {
     public bool NeedsBootstrap => search is MemorySearchIndex;
 
@@ -126,7 +127,7 @@ public sealed class SearchBootstrapper(IKeystoneStore store, ISearchIndex search
                 foreach (var g in (await store.GetVersionsAsync(item.Id, null, ct)).GroupBy(v => v.Language))
                 {
                     var v = g.MaxBy(x => x.Number)!;
-                    list.Add(await docs.CreateAsync(item.Id, item.Name, item.TemplateId, item.Path, item.ParentId, item.Layout != null, v.Language, v.Fields, v.UpdatedUtc, ct));
+                    list.Add(await docs.CreateAsync(item.Id, item.Name, item.TemplateId, item.Path, item.ParentId, item.Layout != null, v.Language, await templates.ValuesAsync(item, v.Language, v, ct), v.UpdatedUtc, ct));
                 }
             await search.IndexAsync("master", list, ct);
         }

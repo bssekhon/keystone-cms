@@ -45,6 +45,9 @@ public sealed class TestHost : IDisposable
     }
 
     public async Task<Item> ItemAsync(string path) => (await Get<ItemTree>().FindByPathAsync(path))!;
+    /// <summary>An item's shared layout as it is now in master: its template's layout plus the item's own changes.</summary>
+    public async Task<LayoutDefinition> LayoutOf(Item item) =>
+        LayoutMerge.Apply(await Get<TemplateService>().TemplateLayoutAsync(item.TemplateId), (await Store.GetItemAsync(item.Id))!.Layout);
 
     public async Task PublishAsync(string path, bool deep = false, params string[] langs)
     {
@@ -207,7 +210,7 @@ public class LayoutRuleTests
     {
         var (h, admin, home) = await SetupAsync();
         using var _ = h;
-        var layout = home.Layout!.Clone();
+        var layout = await h.LayoutOf(home);
         layout.Renderings.Add(new RenderingReference { Placeholder = "header", Rendering = "Rich Text" });
         var ex = await Assert.ThrowsAsync<KeystoneException>(() => h.Content.UpdateLayoutAsync(admin, home.Id, layout));
         Assert.Contains("isn't allowed in header", ex.Message);
@@ -219,10 +222,10 @@ public class LayoutRuleTests
         var (h, admin, home) = await SetupAsync();
         using var _ = h;
         var hero = (await h.ItemAsync("/keystone/content/Home/Data/Home Hero")).Id;
-        var layout = home.Layout!.Clone();
+        var layout = await h.LayoutOf(home);
         layout.Renderings.Add(new RenderingReference { Placeholder = "header", Rendering = "Hero", DataSource = hero });
         await h.Content.UpdateLayoutAsync(admin, home.Id, layout);
-        var full = (await h.Store.GetItemAsync(home.Id))!.Layout!.Clone();
+        var full = await h.LayoutOf(home);
         full.Renderings.Add(new RenderingReference { Placeholder = "header", Rendering = "Hero", DataSource = hero });
         var ex = await Assert.ThrowsAsync<KeystoneException>(() => h.Content.UpdateLayoutAsync(admin, home.Id, full));
         Assert.Contains("at most 2", ex.Message);
@@ -233,7 +236,7 @@ public class LayoutRuleTests
     {
         var (h, admin, home) = await SetupAsync();
         using var _ = h;
-        var layout = home.Layout!.Clone();
+        var layout = await h.LayoutOf(home);
         layout.Renderings.Add(new RenderingReference { Placeholder = "main", Rendering = "Hero", DataSource = home.Id });
         var ex = await Assert.ThrowsAsync<KeystoneException>(() => h.Content.UpdateLayoutAsync(admin, home.Id, layout));
         Assert.Contains("Hero template", ex.Message);
@@ -246,10 +249,10 @@ public class LayoutRuleTests
         using var _ = h;
         var header = await h.ItemAsync("/keystone/layout/Placeholder Settings/header");
         await h.Content.UpdateFieldsAsync(admin, header.Id, "en", 1, new Dictionary<string, string?> { ["AllowedRenderings"] = "Hero" });
-        var layout = home.Layout!.Clone();
+        var layout = await h.LayoutOf(home);
         layout.Layout = "Landing Layout";
         await h.Content.UpdateLayoutAsync(admin, home.Id, layout); // Navigation is still in header: allowed to stay
-        Assert.Equal("Landing Layout", (await h.Store.GetItemAsync(home.Id))!.Layout!.Layout);
+        Assert.Equal("Landing Layout", (await h.LayoutOf(home)).Layout);
     }
 }
 

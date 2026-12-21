@@ -49,6 +49,14 @@ public sealed class SqlServerStore(IDbContextFactory<KeystoneDbContext> factory)
                     ALTER TABLE dbo.Users ADD Sites nvarchar(1000) NOT NULL CONSTRAINT DF_Users_Sites DEFAULT N'';
                 IF COL_LENGTH(N'dbo.ItemVersions', N'Publishable') IS NULL
                     ALTER TABLE dbo.ItemVersions ADD Publishable bit NOT NULL CONSTRAINT DF_ItemVersions_Publishable DEFAULT 1;
+                IF COL_LENGTH(N'dbo.ItemVersions', N'FinalLayout') IS NULL
+                    ALTER TABLE dbo.ItemVersions ADD FinalLayout nvarchar(max) NULL;
+                IF COL_LENGTH(N'dbo.Items', N'SharedFields') IS NULL
+                    ALTER TABLE dbo.Items ADD SharedFields nvarchar(max) NOT NULL CONSTRAINT DF_Items_SharedFields DEFAULT N'{{}}';
+                IF COL_LENGTH(N'dbo.Items', N'UnversionedFields') IS NULL
+                    ALTER TABLE dbo.Items ADD UnversionedFields nvarchar(max) NOT NULL CONSTRAINT DF_Items_UnversionedFields DEFAULT N'{{}}';
+                IF COL_LENGTH(N'dbo.PublishedItems', N'FinalLayout') IS NULL
+                    ALTER TABLE dbo.PublishedItems ADD FinalLayout nvarchar(max) NULL;
                 IF OBJECT_ID(N'dbo.FormSubmissions', N'U') IS NULL
                 BEGIN
                     CREATE TABLE dbo.FormSubmissions (

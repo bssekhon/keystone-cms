@@ -19,7 +19,7 @@ public sealed class SeedOptions
 
 /// <summary>Creates templates, system items, sample content, users and default security on an empty store.</summary>
 public sealed class Seeder(IKeystoneStore store, TemplateService templates, ItemTree tree, AccessService access, UserService users,
-    PublishService publisher, KeystoneOptions options, SeedOptions seed, Keystone.Core.Forms.FormsSetup forms, Keystone.Core.Analytics.MarketingSetup marketing, AliasSetup aliases, FolderSetup folders, SiteSetup sites, DictionarySetup dictionary, ILogger<Seeder> log)
+    PublishService publisher, KeystoneOptions options, SeedOptions seed, Keystone.Core.Forms.FormsSetup forms, Keystone.Core.Analytics.MarketingSetup marketing, AliasSetup aliases, FolderSetup folders, SiteSetup sites, DictionarySetup dictionary, LayoutSetup layouts, ILogger<Seeder> log)
 {
     private sealed record T(Guid Id);
 
@@ -44,6 +44,8 @@ public sealed class Seeder(IKeystoneStore store, TemplateService templates, Item
         await store.SetSettingAsync(SiteSetup.UpgradeKey, "1", ct);
         await dictionary.AddAsync(ct);
         await store.SetSettingAsync(DictionarySetup.UpgradeKey, "1", ct);
+        await layouts.AddAsync(ct);
+        await store.SetSettingAsync(LayoutSetup.UpgradeKey, "1", ct);
 
         var job = new PublishJob { RootItemId = items["keystone"].Id, Deep = true, Related = false, Languages = options.Languages.ToList(), RequestedBy = "Seeder" };
         await publisher.RunAsync(job, ct);
@@ -125,7 +127,8 @@ public sealed class Seeder(IKeystoneStore store, TemplateService templates, Item
         {
             var path = (parent?.Path ?? "") + "/" + name;
             var item = new Item { Id = StableId.ForItemPath(path), Name = name, ParentId = parent?.Id, TemplateId = t[template].Id, Path = path, SortOrder = order++, CreatedBy = "Seeder" };
-            if (t[template].Definition.DefaultLayout is { } l) item.Layout = StableUids(l.Clone(), "item:" + path);
+            // Pages inherit their template's layout; their own changes are stored as a delta (see LayoutMerge).
+            if (t[template].Definition.DefaultLayout is not null) item.Layout = LayoutDelta.Empty();
             configure?.Invoke(item);
             await store.SaveItemAsync(item, ct);
             map[key] = item;
@@ -180,7 +183,9 @@ public sealed class Seeder(IKeystoneStore store, TemplateService templates, Item
         var hero = await Add("homehero", "Home Hero", data, "hero");
         await V(hero, "en", (Fx(("Heading", "Content that ships on time"), ("Subheading", "Templates, workflow and publishing in one place."), ("CtaText", "Book a demo"), ("CtaLink", "/about")), A, "Maria Lopez"));
         await V(hero, "fr-CA", (Fx(("Heading", "Du contenu livré à temps"), ("Subheading", "Modèles, flux de travail et publication."), ("CtaText", "Réserver une démo"), ("CtaLink", "/about")), A, "Maria Lopez"));
-        home.Layout!.Renderings.Insert(1, new RenderingReference { Uid = StableId.Create("item:" + home.Path + ":rendering:hero"), Placeholder = "main", Rendering = "Hero", DataSource = hero.Id });
+        var homeLayout = LayoutMerge.Apply(t["page"].Definition.DefaultLayout, null);
+        homeLayout.Renderings.Insert(1, new RenderingReference { Uid = StableId.Create("item:" + home.Path + ":rendering:hero"), Placeholder = "main", Rendering = "Hero", DataSource = hero.Id });
+        home.Layout = LayoutMerge.Diff(t["page"].Definition.DefaultLayout, homeLayout);
         await store.SaveItemAsync(home, ct);
 
         await V(await Add("about", "About", home, "page"), "en", (Fx(("Title", "About Acme"), ("Body", "Founded to make enterprise content simple."), ("HeroImage", img2.Id.ToString()), ("NavTitle", "About us"), ("MetaDescription", "Who we are")), A, "Maria Lopez"));

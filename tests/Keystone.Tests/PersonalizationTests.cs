@@ -25,7 +25,7 @@ public class PersonalizationTests
         await h.Store.SaveVersionAsync(new ItemVersion { ItemId = mobile.Id, Language = "en", Number = 1, State = WorkflowState.Approved, UpdatedBy = "test",
             Fields = new(StringComparer.OrdinalIgnoreCase) { ["Heading"] = "On the go?" } });
         h.Get<ItemTree>().Invalidate();
-        var hero = home.Layout!.Renderings.Single(r => r.Rendering == "Hero");
+        var hero = (await h.LayoutOf(home)).Renderings.Single(r => r.Rendering == "Hero");
         return (h, home, hero, mobile);
     }
 
@@ -37,7 +37,7 @@ public class PersonalizationTests
         var admin = await h.UserAsync("admin");
         async Task Save(params PersonalizationRule[] rules)
         {
-            var layout = home.Layout!.Clone();
+            var layout = await h.LayoutOf(home);
             layout.Renderings.Single(r => r.Uid == hero.Uid).Personalization = rules.ToList();
             await h.Content.UpdateLayoutAsync(admin, home.Id, layout);
         }
@@ -50,7 +50,7 @@ public class PersonalizationTests
         await Assert.ThrowsAsync<KeystoneException>(() => Save(new PersonalizationRule { Conditions = [new() { Type = "goal", Value = about.Id.ToString() }], Action = "hide" })); // not a goal
 
         await Save(new PersonalizationRule { Name = " ", Conditions = [new() { Type = "device", Value = "mobile, tablet" }, new() { Type = "country", Value = "ca" }], DataSource = mobile.Id });
-        var saved = (await h.Store.GetItemAsync(home.Id))!.Layout!.Renderings.Single(r => r.Uid == hero.Uid).Personalization.Single();
+        var saved = (await h.LayoutOf(home)).Renderings.Single(r => r.Uid == hero.Uid).Personalization.Single();
         Assert.Equal("Rule 1", saved.Name);
         Assert.Equal("Mobile,Tablet", saved.Conditions[0].Value);
         Assert.Equal("CA", saved.Conditions[1].Value);
@@ -64,7 +64,7 @@ public class PersonalizationTests
         var admin = await h.UserAsync("admin");
         var goal = (await h.Get<MarketingDefinitions>().GoalsAsync()).Single(g => g.Name == "Contact enquiry");
         var winter = (await h.Get<MarketingDefinitions>().CampaignsAsync()).Single();
-        var layout = home.Layout!.Clone();
+        var layout = await h.LayoutOf(home);
         layout.Renderings.Single(r => r.Uid == hero.Uid).Personalization =
         [
             new() { Name = "Enquired", Conditions = [new() { Type = "goal", Value = goal.Id.ToString() }], Action = "hide" },
@@ -110,7 +110,7 @@ public class PersonalizationTests
         var (h, home, hero, mobile) = await SetupAsync();
         using var _ = h;
         var admin = await h.UserAsync("admin");
-        var layout = home.Layout!.Clone();
+        var layout = await h.LayoutOf(home);
         var phones = new PersonalizationRule { Name = "Phones", Conditions = [new() { Type = "device", Value = "Mobile" }], DataSource = mobile.Id };
         layout.Renderings.Single(r => r.Uid == hero.Uid).Personalization = [phones];
         await h.Content.UpdateLayoutAsync(admin, home.Id, layout);

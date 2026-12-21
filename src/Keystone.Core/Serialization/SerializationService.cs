@@ -58,11 +58,11 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
                     report.Changes.Add(new(ChangeKind.Delete, "include", Rel(root, dir), "not in the module any more"));
                 }
 
-        if (module.Templates)
+        if (module.Templates.Any)
         {
             var desired = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var t in db.Templates.Values.OrderBy(t => t.Name, StringComparer.Ordinal).ThenBy(t => t.Id))
+            foreach (var t in db.Templates.Values.Where(t => module.Templates.Includes(t.Name)).OrderBy(t => t.Name, StringComparer.Ordinal).ThenBy(t => t.Id))
             {
                 var name = FileNames.Sanitize(t.Name);
                 if (!used.Add(name)) name += "~" + t.Id.ToString("N")[..8];
@@ -126,12 +126,17 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
             report.Errors.Add($"Item {dup.Key} is in more than one file: {string.Join(", ", dup.Select(d => Rel(root, d.File)))}.");
 
         var diskTemplates = new List<SerializedTemplate>();
-        if (module.Templates)
+        if (module.Templates.Any)
         {
             var dir = Path.Combine(root, "templates");
             foreach (var file in Directory.Exists(dir) ? Directory.GetFiles(dir, "*.json").Order(StringComparer.Ordinal).ToArray() : [])
             {
-                try { diskTemplates.Add(SerializationJson.Read<SerializedTemplate>(await File.ReadAllTextAsync(file, ct))); }
+                try
+                {
+                    var t = SerializationJson.Read<SerializedTemplate>(await File.ReadAllTextAsync(file, ct));
+                    if (module.Templates.Includes(t.Name)) diskTemplates.Add(t);
+                    else report.Warnings.Add($"{Rel(root, file)}: template {t.Name} isn't in the module's templates list, so it was skipped.");
+                }
                 catch (Exception e) { report.Errors.Add($"{Rel(root, file)}: {e.Message}"); }
             }
         }
@@ -139,6 +144,14 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
 
         var db = await DbSnapshot.LoadAsync(store, ct);
         var changed = false;
+
+        // Files written before layouts were inherited hold whole layouts: read them as changes over the template's layout.
+        var templateDefs = db.Templates.Values.ToDictionary(t => t.Id, t => t.Definition);
+        foreach (var t in diskTemplates) templateDefs[t.Id] = t.Definition;
+        LayoutDefinition? TemplateLayout(Guid id, HashSet<Guid> seen) =>
+            !seen.Add(id) || !templateDefs.TryGetValue(id, out var d) ? null : d.DefaultLayout ?? d.BaseTemplates.Select(b => TemplateLayout(b, seen)).FirstOrDefault(l => l != null);
+        foreach (var (_, dto, _) in disk)
+            if (dto.Layout is { Format: 0 } legacy) dto.Layout = LayoutMerge.FromLegacy(TemplateLayout(dto.Template, []), legacy);
 
         // ---- templates first: items refer to them
         var templateIds = db.Templates.Keys.ToHashSet();
@@ -233,7 +246,8 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
         await store.SaveItemAsync(new Item
         {
             Id = dto.Id, Name = dto.Name, ParentId = dto.Parent, TemplateId = dto.Template, Path = dto.Path,
-            SortOrder = dto.SortOrder, Layout = dto.Layout, CreatedBy = Actor
+            SortOrder = dto.SortOrder, Layout = dto.Layout, CreatedBy = Actor,
+            SharedFields = SharedOf(dto), UnversionedFields = UnversionedOf(dto)
         }, ct);
         foreach (var (lang, versions) in dto.Languages)
             foreach (var v in versions)
@@ -249,6 +263,7 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
     {
         item.Name = dto.Name; item.ParentId = dto.Parent; item.TemplateId = dto.Template; item.Path = dto.Path;
         item.SortOrder = dto.SortOrder; item.Layout = dto.Layout;
+        item.SharedFields = SharedOf(dto); item.UnversionedFields = UnversionedOf(dto);
         await store.SaveItemAsync(item, ct);
 
         var existing = await store.GetVersionsAsync(item.Id, null, ct);
@@ -256,11 +271,13 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
             foreach (var v in versions)
             {
                 var have = existing.FirstOrDefault(x => x.Language == lang && x.Number == v.Version);
-                if (have != null && have.State == v.State && have.Publishable == (v.Publishable ?? true) && SameFields(have.Fields, v.Fields)) continue;
+                if (have != null && have.State == v.State && have.Publishable == (v.Publishable ?? true) && SameFields(have.Fields, v.Fields)
+                    && SerializationJson.Write(have.FinalLayout) == SerializationJson.Write(v.FinalLayout)) continue;
                 var save = have ?? NewVersion(item.Id, lang, v);
                 save.State = v.State;
                 save.Publishable = v.Publishable ?? true;
                 save.Fields = new Dictionary<string, string>(v.Fields, StringComparer.OrdinalIgnoreCase);
+                save.FinalLayout = v.FinalLayout;
                 save.UpdatedBy = Actor;
                 save.UpdatedUtc = DateTime.UtcNow;
                 await store.SaveVersionAsync(save, ct);
@@ -298,6 +315,8 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
         if (a.Template != b.Template) list.Add("template");
         if (a.SortOrder != b.SortOrder) list.Add("sort order");
         if (SerializationJson.Write(a.Layout) != SerializationJson.Write(b.Layout)) list.Add("layout");
+        if (SerializationJson.Write(a.Shared) != SerializationJson.Write(b.Shared) || SerializationJson.Write(a.Unversioned) != SerializationJson.Write(b.Unversioned))
+            list.Add("shared fields");
         foreach (var lang in a.Languages.Keys.Union(b.Languages.Keys).Order(StringComparer.Ordinal))
             if (SerializationJson.Write(a.Languages.GetValueOrDefault(lang)) != SerializationJson.Write(b.Languages.GetValueOrDefault(lang)))
                 list.Add("versions " + lang);
@@ -314,12 +333,16 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
         var dto = new SerializedItem
         {
             Id = item.Id, Parent = item.ParentId, Path = item.Path, Template = item.TemplateId,
-            TemplateName = db.Templates.GetValueOrDefault(item.TemplateId)?.Name, SortOrder = item.SortOrder, Layout = item.Layout
+            TemplateName = db.Templates.GetValueOrDefault(item.TemplateId)?.Name, SortOrder = item.SortOrder, Layout = item.Layout,
+            Shared = item.SharedFields.Count == 0 ? null : new SortedDictionary<string, string>(item.SharedFields, StringComparer.Ordinal),
+            Unversioned = item.UnversionedFields.Count == 0 ? null : new SortedDictionary<string, SortedDictionary<string, string>>(
+                item.UnversionedFields.Where(kv => kv.Value.Count > 0).ToDictionary(kv => kv.Key, kv => new SortedDictionary<string, string>(kv.Value, StringComparer.Ordinal)), StringComparer.Ordinal)
         };
         foreach (var g in (await store.GetVersionsAsync(item.Id, null, ct)).GroupBy(v => v.Language))
             dto.Languages[g.Key] = g.OrderBy(v => v.Number).Select(v => new SerializedVersion
             {
-                Version = v.Number, State = v.State, Publishable = v.Publishable ? null : false, Fields = new SortedDictionary<string, string>(v.Fields, StringComparer.Ordinal)
+                Version = v.Number, State = v.State, Publishable = v.Publishable ? null : false, Fields = new SortedDictionary<string, string>(v.Fields, StringComparer.Ordinal),
+                FinalLayout = v.FinalLayout
             }).ToList();
         if (security && db.Rules.TryGetValue(item.Id, out var rules))
         {
@@ -369,8 +392,12 @@ public sealed class SerializationService(IKeystoneStore store, ItemTree tree, Te
     private static ItemVersion NewVersion(Guid itemId, string lang, SerializedVersion v) => new()
     {
         ItemId = itemId, Language = lang, Number = v.Version, State = v.State, Publishable = v.Publishable ?? true,
-        Fields = new Dictionary<string, string>(v.Fields, StringComparer.OrdinalIgnoreCase), UpdatedBy = Actor
+        Fields = new Dictionary<string, string>(v.Fields, StringComparer.OrdinalIgnoreCase), FinalLayout = v.FinalLayout, UpdatedBy = Actor
     };
+
+    private static Dictionary<string, string> SharedOf(SerializedItem dto) => new(dto.Shared ?? [], StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, Dictionary<string, string>> UnversionedOf(SerializedItem dto) =>
+        (dto.Unversioned ?? []).ToDictionary(kv => kv.Key, kv => new Dictionary<string, string>(kv.Value, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
 
     private static bool SameFields(Dictionary<string, string> a, SortedDictionary<string, string> b) =>
         a.Count == b.Count && b.All(kv => a.TryGetValue(kv.Key, out var v) && v == kv.Value);

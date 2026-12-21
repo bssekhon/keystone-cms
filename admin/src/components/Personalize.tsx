@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, LayoutDefinition, PersonalizationRule, routeLabel, RuleCondition } from '../api';
+import { api, LayoutDefinition, LayoutTarget, PersonalizationRule, routeLabel, RuleCondition } from '../api';
 import { Modal, useAction, useApp } from '../ui';
 import type { VariantStats } from './VariantReport';
 
@@ -59,8 +59,8 @@ const defaultValue = (type: string) => type === 'device' ? 'Mobile' : type === '
 
 interface TestResult { winner: number | null; timeZone: string; rules: { matched: boolean; conditions: boolean[] }[] }
 
-export function PersonalizeDialog({ itemId, layout, index, datasourceTemplate, readOnly, onClose, onSaved }: {
-  itemId: string; layout: LayoutDefinition; index: number; datasourceTemplate: string | null; readOnly: boolean; onClose: () => void; onSaved: () => void;
+export function PersonalizeDialog({ itemId, layout, index, datasourceTemplate, readOnly, target, onClose, onSaved }: {
+  itemId: string; layout: LayoutDefinition; index: number; datasourceTemplate: string | null; readOnly: boolean; target: LayoutTarget; onClose: () => void; onSaved: (version?: number | null) => void;
 }) {
   const ren = layout.renderings[index];
   const [rules, setRules] = useState<PersonalizationRule[]>(() => JSON.parse(JSON.stringify(ren.personalization ?? [])));
@@ -103,11 +103,12 @@ export function PersonalizeDialog({ itemId, layout, index, datasourceTemplate, r
   const dsName = (id: string | null) => datasources.find(d => d.id.toLowerCase() === (id ?? '').toLowerCase())?.label ?? (id ? 'Unknown content' : 'none');
   const dirty = useMemo(() => JSON.stringify(rules) !== JSON.stringify(ren.personalization ?? []), [rules, ren.personalization]);
 
+  let saved: number | null = null;
   const save = () => run(async () => {
     const next: LayoutDefinition = JSON.parse(JSON.stringify(layout));
     next.renderings[index].personalization = rules;
-    await api.saveLayout(itemId, next);
-  }, rules.length ? `Personalization saved. Publish the page to put it live.` : 'Personalization removed. Publish the page to put it live.').then(ok => { if (ok) { onSaved(); onClose(); } });
+    saved = (await api.saveLayout(itemId, next, target)).version;
+  }, rules.length ? `Personalization saved. Publish the page to put it live.` : 'Personalization removed. Publish the page to put it live.').then(ok => { if (ok) { onSaved(saved); onClose(); } });
 
   const test = () => run(async () => {
     setResult(await api.testPersonalization({ rendering: ren.rendering, rules, visitor: { ...visitor, localTime: visitor.localTime || null } }));

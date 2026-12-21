@@ -1,5 +1,6 @@
 using Keystone.Core.Data;
 using Keystone.Core.Services;
+using Keystone.Core.Domain;
 
 namespace Keystone.Core.Analytics;
 
@@ -49,7 +50,7 @@ public sealed record AnalyticsReport(
 /// Reports over tracked events. Every query is plain LINQ, so SQL Server runs it as GROUP BY / COUNT(DISTINCT) and the file store in memory.
 /// Visitors are counted per day (the hash changes daily), so the visitor total for a range is the sum of daily visitors.
 /// </summary>
-public sealed class AnalyticsReportService(IKeystoneStore store, ItemTree tree, KeystoneOptions options, MarketingDefinitions marketing)
+public sealed class AnalyticsReportService(IKeystoneStore store, ItemTree tree, KeystoneOptions options, MarketingDefinitions marketing, TemplateService templates)
 {
     public const int MaxDays = 400;
 
@@ -190,16 +191,24 @@ public sealed class AnalyticsReportService(IKeystoneStore store, ItemTree tree, 
         // Renderings with rules now (master), plus any seen in traffic whose rules were since removed.
         var stats = rows.Select(r => (r.ItemId, D: Keystone.Core.Personalization.PersonalizationDecision.Parse(r.Name), r.Visitors, r.Views, r.Converted))
             .Where(r => r.ItemId is not null && r.D is not null).ToList();
+        // Rules can be on the shared layout or on a version's final layout: look at both (the latest version per language).
         var keys = new List<(Guid Item, Guid Uid)>();
+        var personalized = new Dictionary<(Guid, Guid), RenderingReference>();
         foreach (var item in (await store.GetAllItemsAsync(ct)).Where(i => i.Layout != null && (itemId == null || i.Id == itemId)))
-            foreach (var r in item.Layout!.Renderings.Where(r => r.Personalization.Count > 0)) keys.Add((item.Id, r.Uid));
+        {
+            var finals = (await store.GetVersionsAsync(item.Id, null, ct)).GroupBy(v => v.Language).Select(g => g.MaxBy(v => v.Number)!.FinalLayout).Prepend(null);
+            foreach (var final in finals)
+                foreach (var r in (await templates.EffectiveLayoutAsync(item.TemplateId, item.Layout, final, ct))?.Renderings ?? [])
+                    if (r.Personalization.Count > 0 && personalized.TryAdd((item.Id, r.Uid), r)) keys.Add((item.Id, r.Uid));
+        }
         foreach (var s in stats) if (!keys.Contains((s.ItemId!.Value, s.D!.RenderingUid))) keys.Add((s.ItemId!.Value, s.D!.RenderingUid));
 
         var result = new List<PersonalizedRenderingStats>();
         foreach (var (item, uid) in keys)
         {
-            var page = await store.GetItemAsync(item, ct);   // the live layout, not a cached tree copy
-            var rendering = page?.Layout?.Renderings.FirstOrDefault(r => r.Uid == uid);
+            var page = await store.GetItemAsync(item, ct);   // the current item, not a cached tree copy
+            var rendering = personalized.GetValueOrDefault((item, uid))
+                ?? (page is null ? null : (await templates.EffectiveLayoutAsync(page.TemplateId, page.Layout, null, ct))?.Renderings.FirstOrDefault(r => r.Uid == uid));
             var mine = stats.Where(s => s.ItemId == item && s.D!.RenderingUid == uid).ToList();
             (int V, int W, int C) Of(Guid? rule) { var m = mine.Where(s => s.D!.RuleId == rule).ToList(); return (m.Sum(x => x.Visitors), m.Sum(x => x.Views), m.Sum(x => x.Converted)); }
             static double Rate((int V, int W, int C) x) => x.V == 0 ? 0 : Math.Round(100.0 * x.C / x.V, 1);

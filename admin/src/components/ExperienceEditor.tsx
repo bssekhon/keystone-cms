@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ItemDetail, LayoutDefinition, LayoutMeta, RenderingRef, WF } from '../api';
+import { api, ItemDetail, LayoutDefinition, LayoutMeta, LayoutTarget, RenderingRef, WF } from '../api';
 import { choose, Modal, useAction, useApp } from '../ui';
 import type { ItemCtx } from './ItemView';
 import { RichTextEditor, toHtml } from './RichTextEditor';
-import { canAdd, DeviceSwitch, placeholdersOf, ruleFor, SiteComponent, useDevice, useLayoutMeta } from './Presentation';
+import { placeholdersOf as placeholdersOfPage, allPlaceholders, canAdd, DatasourceDialog, defOf, DeviceSwitch, findComponent, nestedKey, phLabel, ruleFor, saveLayoutTo, SiteComponent, useDevice, useLayoutMeta } from './Presentation';
 
 
 /**
@@ -74,12 +74,19 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
   const layoutLocked = !item.rights.write;
   const fieldsLocked = layoutLocked || (item.workflow && current.state === 'AwaitingApproval' && me.role === 'Author');
   const clone = (): LayoutDefinition => JSON.parse(JSON.stringify(layout));
+  // The Experience Editor changes this version's final layout (the Presentation tab can change the shared one).
+  const target: LayoutTarget = { shared: false, lang, version: item.version };
+  const afterSave = (v: number | null | undefined) => {
+    if (v != null && v !== item.version) toast(`Version ${v} created as a draft for this change. The approved version stays live until it's approved.`);
+    reload(v ?? undefined); setTick(t => t + 1);
+  };
 
   const saveLayout = async (next: LayoutDefinition, ok?: string, pushUndo = true) => {
     const before = clone();
-    if (await run(() => api.saveLayout(item.id, next), ok)) {
+    let v: number | null = null;
+    if (await run(async () => { v = await saveLayoutTo(item.id, next, target); }, ok)) {
       if (pushUndo) setUndo(u => [...u.slice(-29), before]);
-      reload(); setTick(t => t + 1);
+      afterSave(v);
       return true;
     }
     return false;
@@ -137,7 +144,7 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
     next.renderings.splice(at, 0, r);
     if (await saveLayout(next, `${ren} added to ${ph}.`)) {
       setSel(r.uid);
-      if (meta.renderings.find(d => d.name === ren)?.datasourceTemplate) modal(<DatasourceDialog item={item} layout={next} index={at} onClose={() => modal(null)} onSaved={() => { modal(null); reload(); setTick(t => t + 1); }} />);
+      if (defOf(meta, ren)?.datasourceTemplate) modal(<DatasourceDialog item={item} layout={next} index={at} target={target} onClose={() => modal(null)} onSaved={v => { modal(null); afterSave(v); }} />);
     }
   };
   const moveTo = (from: number, ph: string, at: number) => {
@@ -148,7 +155,7 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
     x.placeholder = ph;
     r.splice(at, 0, x);
     setSel(x.uid);
-    saveLayout(next, `${x.rendering} moved to ${ph}.`);
+    saveLayout(next, `${x.rendering} moved to ${phLabel(next, ph)}.`);
   };
   const step = (i: number, dir: -1 | 1) => {
     const r = layout.renderings, ph = r[i].placeholder;
@@ -157,7 +164,7 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
     if (k >= 0 && k < r.length) {
       const next = clone(); [next.renderings[i], next.renderings[k]] = [next.renderings[k], next.renderings[i]]; saveLayout(next); return;
     }
-    const phs = placeholdersOf(meta, layout), np = phs[phs.indexOf(ph) + dir];
+    const phs = allPlaceholders(meta, layout), np = phs[phs.indexOf(ph) + dir];
     if (!np) return;
     const idx = r.map((y, j) => y.placeholder === np ? j : -1).filter(j => j >= 0);
     moveTo(i, np, dir < 0 ? (idx.length ? idx[idx.length - 1] + 1 : r.length) : (idx.length ? idx[0] : r.length));
@@ -168,16 +175,16 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
     const bad = dragging && (dragging.from < 0 || layout.renderings[dragging.from]?.placeholder !== ph) && !!canAdd(meta, layout, ph, dragging.ren, dragging.from);
     if (layoutLocked || !ruleFor(meta, ph).editable || bad) return null;
     return <div key={'d' + key} className={'drop' + (over === key ? ' over' : '')}
-      onDragOver={e => { e.preventDefault(); setOver(key); }} onDragLeave={() => setOver(o => o === key ? null : o)}
+      onDragOver={e => { e.preventDefault(); e.stopPropagation(); setOver(key); }} onDragLeave={() => setOver(o => o === key ? null : o)}
       onDrop={e => {
-        e.preventDefault(); setOver(null); setDragging(null);
+        e.preventDefault(); e.stopPropagation(); setOver(null); setDragging(null);
         const data = e.dataTransfer.getData('text/plain');
         if (data.startsWith('n:')) addRendering(ph, at, data.slice(2)); else if (data.startsWith('m:')) moveTo(Number(data.slice(2)), ph, at);
       }} />;
   };
 
   const component = (r: RenderingRef, i: number) => {
-    const c = (route.placeholders[r.placeholder] as any[] | undefined)?.find(x => x.uid === r.uid) ?? { componentName: r.rendering.replace(/ /g, ''), uid: r.uid };
+    const c = findComponent(route.placeholders, r.uid) ?? { componentName: r.rendering.replace(/ /g, ''), uid: r.uid };
     const allowed = ruleFor(meta, r.placeholder).allowed.includes(r.rendering);
     const canEditLayout = !layoutLocked && ruleFor(meta, r.placeholder).editable;
     const page = route.fields;
@@ -193,20 +200,23 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
         <Editable tag="h2" single value={f.Heading?.value ?? ''} locked={layoutLocked} onSave={v => saveDsField(ds, 'Heading', v)} />
         <Editable tag="p" single value={f.Subheading?.value ?? ''} locked={layoutLocked} onSave={v => saveDsField(ds, 'Subheading', v)} />
         <span className="cta"><Editable tag="span" single value={f.CtaText?.value ?? ''} locked={layoutLocked} onSave={v => saveDsField(ds, 'CtaText', v)} /></span></section>;
-    } else body = <SiteComponent c={c} route={route} />;
+    } else if (defOf(meta, r.rendering)?.placeholders?.length)
+      // A container: its own placeholders are drawn here with drop zones and toolbars, like the page's.
+      body = <SiteComponent c={{ ...c, placeholders: c.placeholders ?? {} }} route={route} renderPlaceholder={name => placeholder(nestedKey(name, r.uid))} />;
+    else body = <SiteComponent c={c} route={route} />;
     return (
-      <div key={r.uid} className={'chrome' + (sel === r.uid ? ' on' : '')} onClick={() => setSel(r.uid)}>
+      <div key={r.uid} className={'chrome' + (sel === r.uid ? ' on' : '')} onClick={e => { e.stopPropagation(); setSel(r.uid); }}>
         <div className="ctb">
           <b draggable={canEditLayout} title={canEditLayout ? 'Drag to move' : undefined}
-            onDragStart={e => { e.dataTransfer.setData('text/plain', 'm:' + i); e.dataTransfer.effectAllowed = 'move'; setDragging({ ren: r.rendering, from: i }); }}
+            onDragStart={e => { e.stopPropagation(); e.dataTransfer.setData('text/plain', 'm:' + i); e.dataTransfer.effectAllowed = 'move'; setDragging({ ren: r.rendering, from: i }); }}
             onDragEnd={() => setDragging(null)}>{canEditLayout ? '⠿ ' : ''}{r.rendering}</b>
           {!allowed && <span className="warnchip">Not allowed in {r.placeholder}</span>}
           <span className="gap" />
           {canEditLayout && <>
             <button aria-label="Move up" onClick={e => { e.stopPropagation(); step(i, -1); }}>↑</button>
             <button aria-label="Move down" onClick={e => { e.stopPropagation(); step(i, 1); }}>↓</button>
-            {meta.renderings.find(d => d.name === r.rendering)?.datasourceTemplate && <button onClick={e => { e.stopPropagation();
-              modal(<DatasourceDialog item={item} layout={layout} index={i} onClose={() => modal(null)} onSaved={() => { modal(null); reload(); setTick(t => t + 1); }} />); }}>Content</button>}
+            {defOf(meta, r.rendering)?.datasourceTemplate && <button onClick={e => { e.stopPropagation();
+              modal(<DatasourceDialog item={item} layout={layout} index={i} target={target} onClose={() => modal(null)} onSaved={v => { modal(null); afterSave(v); }} />); }}>Content</button>}
             <button onClick={e => { e.stopPropagation(); const n = clone(); n.renderings.splice(i, 1); saveLayout(n, `${r.rendering} removed.`); }}>Remove</button>
           </>}
         </div>
@@ -223,10 +233,10 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
     const full = rule.max > 0 && list.length >= rule.max;
     return (
       <div key={ph} className={'eph' + (rule.editable ? '' : ' locked')}>
-        <span className="phl">{ph}{rule.max ? ` · ${list.length}/${rule.max}` : ''}{rule.editable ? '' : ' · locked'}</span>
+        <span className="phl">{phLabel(layout, ph)}{rule.max ? ` · ${list.length}/${rule.max}` : ''}{rule.editable ? '' : ' · locked'}</span>
         {list.flatMap(([r, i]) => [dropZone(ph, i), component(r, i)])}
         {dropZone(ph, end)}
-        {can && !full && <button className="addph" onClick={() => modal(<AddDialog meta={meta} ph={ph} onClose={() => modal(null)} onPick={ren => { modal(null); addRendering(ph, end, ren); }} />)}>+ Add component to {ph}</button>}
+        {can && !full && <button className="addph" onClick={e => { e.stopPropagation(); modal(<AddDialog meta={meta} ph={ph} onClose={() => modal(null)} onPick={ren => { modal(null); addRendering(ph, end, ren); }} />); }}>+ Add component to {phLabel(layout, ph)}</button>}
         {can && full && <p className="phmsg">{ph} is full ({rule.max} max)</p>}
         {!rule.editable && <p className="phmsg">Locked by placeholder settings</p>}
       </div>
@@ -237,7 +247,7 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
     <div className={dragging ? 'dragging' : ''}>
       <div className={'banner' + (fieldsLocked ? ' warn' : '')}>
         <span>{layoutLocked ? (item.readOnlyReason ?? 'Read only.') : fieldsLocked ? 'Text is locked while this version awaits approval; you can still change components.'
-          : `Editing v${item.version} in place. Click text to edit it, select a component for its toolbar, and drag components by ⠿ or drag new ones in.`}</span>
+          : `Editing v${item.version} in place. Click text to edit it, select a component for its toolbar, and drag components by ⠿ or drag new ones in. Component changes go into this version's layout.`}</span>
       </div>
       {pending.length > 0 && <div className="banner warn">
         <span>Component content waiting for approval. It isn't published until it's approved, even when the page is.</span>
@@ -260,7 +270,7 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
           {meta.renderings.map(r => <span key={r.name} className="tool" draggable role="button" tabIndex={0} title="Drag onto the page, or click to add where it's allowed"
             onDragStart={e => { e.dataTransfer.setData('text/plain', 'n:' + r.name); setDragging({ ren: r.name, from: -1 }); }} onDragEnd={() => setDragging(null)}
             onClick={() => {
-              const ph = placeholdersOf(meta, layout).slice().reverse().find(p => !canAdd(meta, layout, p, r.name));
+              const ph = allPlaceholders(meta, layout).slice().reverse().find(p => !canAdd(meta, layout, p, r.name));
               if (!ph) { toast(`No placeholder on this page accepts ${r.name} right now.`); return; }
               const idx = layout.renderings.map((x, j) => x.placeholder === ph ? j + 1 : 0).filter(Boolean);
               addRendering(ph, idx.length ? idx[idx.length - 1] : layout.renderings.length, r.name);
@@ -274,7 +284,7 @@ export function ExperienceEditor({ item, reload }: ItemCtx) {
         }}>Undo</button>}
       </div>
       <div className="eeframe" style={{ width: device }}>
-        <div className="site ee">{placeholdersOf(meta, layout).map(placeholder)}<footer>© {new Date().getFullYear()} · {lang}</footer></div>
+        <div className="site ee">{placeholdersOfPage(meta, layout).map(placeholder)}<footer>© {new Date().getFullYear()} · {lang}</footer></div>
       </div>
     </div>
   );
@@ -285,7 +295,7 @@ function AddDialog({ meta, ph, onPick, onClose }: { meta: LayoutMeta; ph: string
   const [ren, setRen] = useState(allowed[0] ?? '');
   return (
     <Modal title="Add component" onClose={onClose}>
-      <p className="muted">Placeholder: {ph}</p>
+      <p className="muted">Placeholder: {ph.replace(/-\{[0-9a-fA-F-]{36}\}$/, "")}</p>
       <form onSubmit={e => { e.preventDefault(); if (ren) onPick(ren); }}>
         <fieldset><legend>Renderings allowed here</legend>
           {allowed.map(r => <label key={r}><input type="radio" name="ren" checked={ren === r} onChange={() => setRen(r)} /> {r}
@@ -293,61 +303,6 @@ function AddDialog({ meta, ph, onPick, onClose }: { meta: LayoutMeta; ph: string
           {allowed.length === 0 && <p className="muted">Nothing is allowed here.</p>}
         </fieldset>
         <div className="acts"><button type="button" onClick={onClose}>Cancel</button><button className="pri" disabled={!ren}>Add</button></div>
-      </form>
-    </Modal>
-  );
-}
-
-function DatasourceDialog({ item, layout, index, onSaved, onClose }: { item: ItemCtx['item']; layout: LayoutDefinition; index: number; onSaved: () => void; onClose: () => void }) {
-  const { lang, config } = useApp();
-  const meta = useLayoutMeta();
-  const r = layout.renderings[index];
-  // The rendering's datasource template decides what can be picked and where new content goes.
-  const template = meta?.renderings.find(d => d.name === r?.rendering)?.datasourceTemplate ?? 'Hero';
-  const isForm = template === 'Form';
-  const [options, setOptions] = useState<{ id: string; name: string; path: string }[]>([]);
-  const [choice, setChoice] = useState<string>(r?.dataSource ?? 'new');
-  const [name, setName] = useState('');
-  const { run, busy } = useAction();
-  useEffect(() => {
-    setName(isForm ? `${item.name} form` : `${item.name} ${template}`);
-    api.byTemplate(template).then(setOptions).catch(() => setOptions([]));
-  }, [template, isForm, item.name]);
-  if (!r) return null;
-  return (
-    <Modal title={`Content for ${r.rendering}`} onClose={onClose}>
-      <form onSubmit={e => {
-        e.preventDefault();
-        run(async () => {
-          let id = choice;
-          if (choice === 'new') {
-            let parentId: string;
-            if (isForm) {
-              if (!config.formsRootId) throw new Error('There is no /keystone/forms folder.');
-              parentId = config.formsRootId;
-            } else {
-              const folders = await api.byTemplate('Folder');
-              const data = folders.find(f => f.path.toLowerCase() === (config.siteRoot + '/Data').toLowerCase());
-              if (!data) throw new Error(`Create a Data folder under ${config.siteRoot} first.`);
-              parentId = data.id;
-            }
-            const folder = await api.item(parentId, lang);
-            const opt = folder.insertOptions.find(o => o.name === template);
-            if (!opt) throw new Error(`${folder.name} has no ${template} insert option.`);
-            id = (await api.create(parentId, opt.id, name, lang)).id;
-          }
-          const next: LayoutDefinition = JSON.parse(JSON.stringify(layout));
-          next.renderings[index].dataSource = id;
-          await api.saveLayout(item.id, next);
-          onSaved();
-        }, choice === 'new' ? (isForm ? `${name} created. Open it in the tree to design it on the Form Designer tab, then publish it.` : `${name} created. Click its heading to edit it.`) : 'Content updated.');
-      }}>
-        <fieldset><legend>Use existing content</legend>
-          {options.map(o => <label key={o.id}><input type="radio" name="ds" checked={choice === o.id} onChange={() => setChoice(o.id)} /> {o.path.replace('/keystone/content', '').replace('/keystone/forms/', '')}</label>)}
-          <label><input type="radio" name="ds" checked={choice === 'new'} onChange={() => setChoice('new')} /> {isForm ? 'Create a new form' : 'Create new content'}</label>
-        </fieldset>
-        {choice === 'new' && <><label className="muted" htmlFor="ds-name">Name for new content</label><input id="ds-name" value={name} onChange={e => setName(e.target.value)} required /></>}
-        <div className="acts"><button type="button" onClick={onClose}>Cancel</button><button className="pri" disabled={busy}>Save</button></div>
       </form>
     </Modal>
   );

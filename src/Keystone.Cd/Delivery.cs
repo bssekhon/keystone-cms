@@ -201,10 +201,26 @@ public sealed class SiteRenderer(KeystoneOptions options, Keystone.Core.Analytic
                 return f is null ? "" : FormHtml(f, lang, at.PageRoute, at.Form is { } st && st.FormId.ToString() == f["formId"]?.ToString() ? st : null);
             case "ArticleMeta":
                 return $"<p class=\"meta\">By {E(V(page, "Author"))}{(V(page, "PublishDate") is { Length: > 0 } d ? " · " + E(d) : "")}</p>";
+            case "TextBlock":
+                if (f is null) return "";
+                return $"<div class=\"tb\">{(V(f, "Heading") is { Length: > 0 } th ? $"<h3>{E(th)}</h3>" : "")}{RichText.ToHtml(V(f, "Text"))}</div>";
+            case "Columns":
+                // Container: its own placeholders come inside the component. Split and Stack are typed parameters.
+                var split = c["params"]?["Split"]?.ToString() is "33-67" or "67-33" ? c["params"]!["Split"]!.ToString() : "50-50";
+                var stack = c["params"]?["Stack"] is JsonValue sv && sv.TryGetValue<bool>(out var stacked) ? stacked : true;
+                return $"<div class=\"cols s{split}{(stack ? " stack" : "")}\"><div>{Inner(c, "column-left", page, lang, at)}</div><div>{Inner(c, "column-right", page, lang, at)}</div></div>";
+            case "Section":
+                var theme = c["params"]?["Theme"]?.ToString() is "dark" or "accent" ? c["params"]!["Theme"]!.ToString() : "light";
+                var heading = c["params"]?["Heading"]?.ToString();
+                return $"<section class=\"sec {theme}\">{(string.IsNullOrWhiteSpace(heading) ? "" : $"<h2>{E(heading)}</h2>")}{Inner(c, "section-content", page, lang, at)}</section>";
             default:
                 return $"<!-- no renderer for {E(c["componentName"]?.ToString())} -->";
         }
     }
+
+    /// <summary>The components in a container's own placeholder.</summary>
+    private string Inner(JsonNode c, string placeholder, JsonNode? page, string lang, RenderState at) =>
+        string.Concat(((c["placeholders"]?[placeholder] as JsonArray) ?? []).Select(x => x is null ? "" : Component(x, page, lang, at)));
 
     private static string FormHtml(JsonNode f, string lang, string pageRoute, FormPostState? state)
     {
@@ -310,6 +326,11 @@ public sealed class SiteRenderer(KeystoneOptions options, Keystone.Core.Analytic
         .nav{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;padding:16px clamp(16px,4vw,48px);border-bottom:1px solid #e3e7ea}
         .brand{font-weight:800;font-size:20px;color:var(--ink);text-decoration:none;margin-right:auto;text-transform:capitalize}
         .nav nav{display:flex;flex-wrap:wrap;gap:20px}.nav a{color:var(--ink)}.nav a[aria-current]{color:var(--red)}
+        .cols{display:grid;gap:24px;max-width:1040px;margin:32px auto;padding:0 24px}.cols.s50-50{grid-template-columns:1fr 1fr}.cols.s33-67{grid-template-columns:1fr 2fr}.cols.s67-33{grid-template-columns:2fr 1fr}
+        .cols>div>*{margin-left:0;margin-right:0;padding-left:0;padding-right:0;max-width:none}
+        @media(max-width:700px){.cols.stack{grid-template-columns:1fr}}
+        .sec{padding:40px 0}.sec>h2{max-width:1040px;margin:0 auto 8px;padding:0 24px}.sec.dark{background:var(--ink);color:#fff}.sec.accent{background:#eef3ff}
+        .tb{margin:0 0 16px}.tb h3{margin:0 0 8px}
         .hero{position:relative;background:var(--ink);color:#fff;min-height:360px;display:flex;align-items:flex-end;overflow:hidden}
         .hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.55}
         .hero div{position:relative;padding:clamp(24px,6vw,72px) clamp(16px,4vw,48px);max-width:820px}

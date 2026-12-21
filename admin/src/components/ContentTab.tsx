@@ -101,9 +101,11 @@ export function ContentTab({ item, reload }: ItemCtx) {
           {g.fields.map(f => {
             const pending = f.name in changes;
             const value = pending ? changes[f.name] ?? (f.standardValue ?? '') : f.value;
+            // Shared and unversioned values live on the item, not in a version: no new version is needed to change them.
+            const guarded = needsVersion && (f.sharing ?? 'versioned') === 'versioned';
             return <Field key={f.name} field={f} value={value} dirty={pending} standard={pending ? changes[f.name] === null : f.isStandardValue}
-              disabled={locked || needsVersion} guard={needsVersion ? createVersion : undefined}
-              onChange={v => setField(f, v)} assist={ai && !locked && !needsVersion ? item : null} />;
+              disabled={locked || guarded} guard={guarded ? createVersion : undefined}
+              onChange={v => setField(f, v)} assist={ai && !locked && !guarded ? item : null} />;
           })}
         </details>
       ))}
@@ -163,6 +165,11 @@ function Field({ field: f, value, dirty, standard, disabled, guard, onChange, as
     case 'image':
       input = <ImagePicker id={id} value={value} disabled={disabled} onPick={commit} />;
       break;
+    case 'droplist':
+      input = <select id={id} className={cls} disabled={disabled} value={value} onChange={e => commit(e.target.value)}>
+        <option value="">(none)</option>{(f.source ?? '').split('|').map(o => o.trim()).filter(Boolean).map(o => <option key={o}>{o}</option>)}
+        {value && !(f.source ?? '').split('|').map(o => o.trim()).includes(value) && <option>{value}</option>}</select>;
+      break;
     case 'droplink':
       input = <Droplink id={id} value={value} source={f.source} disabled={disabled} onChange={commit} />;
       break;
@@ -174,7 +181,10 @@ function Field({ field: f, value, dirty, standard, disabled, guard, onChange, as
   }
   return (
     <div className="fld">
-      <label htmlFor={id}>{f.name} <em>{f.type}</em>{standard && <em>standard value</em>}{dirty && <em className="unsaved">unsaved</em>}
+      <label htmlFor={id}>{f.name} <em>{f.type}</em>
+        {f.sharing === 'shared' && <em className="shared" title="One value for every language and version. Saving changes it everywhere at once (no new version, no workflow); it goes live with the next publish.">shared</em>}
+        {f.sharing === 'unversioned' && <em className="shared" title="One value per language, the same in every version. No new version or workflow; it goes live with the next publish.">unversioned</em>}
+        {standard && <em>standard value</em>}{dirty && <em className="unsaved">unsaved</em>}
         {!standard && !disabled && f.standardValue !== null && <button type="button" onClick={() => onChange(null)}>Reset to standard value</button>}
         {assist && ['text', 'multiline', 'rich'].includes(f.type) && <button type="button" className="ai-btn" onClick={() =>
           modal(<AssistDialog item={assist} field={f} current={value} onClose={() => modal(null)} onUse={commit} />)}>✨ Write with AI</button>}

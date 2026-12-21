@@ -100,7 +100,8 @@ public sealed class FormsSetup(IKeystoneStore store, TemplateService templates, 
             var item = new Item
             {
                 Id = StableId.ForItemPath(path), Name = "Contact", ParentId = home.Id, TemplateId = page.Id, Path = path, SortOrder = 1000, CreatedBy = "Seeder",
-                Layout = new LayoutDefinition
+                // The page template's layout without its card list, plus the form (stored as changes over the template's layout).
+                Layout = LayoutMerge.FromLegacy(page.Definition.DefaultLayout, LayoutDelta.Whole(new LayoutDefinition
                 {
                     Renderings =
                     [
@@ -108,7 +109,7 @@ public sealed class FormsSetup(IKeystoneStore store, TemplateService templates, 
                         new() { Uid = StableId.Create("item:" + path + ":rendering:1"), Placeholder = "main", Rendering = "Rich Text" },
                         new() { Uid = StableId.Create("item:" + path + ":rendering:2"), Placeholder = "main", Rendering = "Form", DataSource = contact.Item.Id },
                     ]
-                }
+                }))
             };
             await store.SaveItemAsync(item, ct);
             await store.SaveVersionAsync(new ItemVersion

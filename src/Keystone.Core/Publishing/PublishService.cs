@@ -87,6 +87,7 @@ public sealed class PublishService(
                 if (full is null) continue;
                 var workflow = await templates.UsesWorkflowAsync(full.TemplateId, ct);
                 var repathed = false;
+                var publishedLangs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var lang in job.Languages)
                 {
                     var row = new PublishResultRow { ItemId = full.Id, Name = full.Name, Language = lang };
@@ -108,12 +109,16 @@ public sealed class PublishService(
                     {
                         ItemId = full.Id, Language = lang, Version = pick.Number, ParentId = full.ParentId, TemplateId = full.TemplateId,
                         Name = full.Name, Path = full.Path, SortOrder = full.SortOrder,
-                        Fields = new Dictionary<string, string>(pick.Fields, StringComparer.OrdinalIgnoreCase), Layout = full.Layout?.Clone()
+                        // Versioned values come from the picked version; unversioned and shared ones from the item as it is now.
+                        Fields = await templates.ValuesAsync(full, lang, pick, ct),
+                        Layout = full.Layout?.Clone(), FinalLayout = pick.FinalLayout?.Clone()
                     };
+                    publishedLangs.Add(lang);
                     var same = existing != null && existing.Version == p.Version && existing.Path == p.Path &&
                                existing.ParentId == p.ParentId && existing.SortOrder == p.SortOrder &&
                                JsonSerializer.Serialize(existing.Fields) == JsonSerializer.Serialize(p.Fields) &&
-                               JsonSerializer.Serialize(existing.Layout) == JsonSerializer.Serialize(p.Layout);
+                               JsonSerializer.Serialize(existing.Layout) == JsonSerializer.Serialize(p.Layout) &&
+                               JsonSerializer.Serialize(existing.FinalLayout) == JsonSerializer.Serialize(p.FinalLayout);
                     if (same) { (row.Outcome, row.Message) = ("unchanged", $"Up to date (v{p.Version})"); continue; }
                     await store.SavePublishedAsync(p, ct);
                     publishedNow.Add(p);
@@ -128,6 +133,8 @@ public sealed class PublishService(
                     }
                     (row.Outcome, row.Message) = ("published", existing is null ? $"Published v{p.Version}" : $"v{existing.Version} → v{p.Version}");
                 }
+                // Shared values and the shared layout are one per item: the item's other live languages take them too.
+                if (publishedLangs.Count > 0) await SyncSharedAsync(full, publishedLangs, changed, restructured, ct);
                 // Children deleted from master since the last publish are removed from web when their parent is published;
                 // the others take master's sort order (publishing the parent publishes a sort).
                 foreach (var webChild in await store.GetPublishedChildIdsAsync(full.Id, ct))
@@ -178,6 +185,47 @@ public sealed class PublishService(
         }
         job.CompletedUtc = DateTime.UtcNow;
         await store.SaveJobAsync(job, ct);
+    }
+
+    private async Task SyncSharedAsync(Item item, HashSet<string> done, HashSet<Guid> changed, List<PublishedItem> restructured, CancellationToken ct)
+    {
+        var shared = (await templates.FieldsAsync(item.TemplateId, ct)).Where(f => f.Sharing == FieldSharing.Shared).Select(f => f.Name).ToList();
+        foreach (var row in await store.GetPublishedAllLanguagesAsync(item.Id, ct))
+        {
+            if (done.Contains(row.Language)) continue;
+            var dirty = JsonSerializer.Serialize(row.Layout) != JsonSerializer.Serialize(item.Layout);
+            row.Layout = item.Layout?.Clone();
+            foreach (var f in shared)
+            {
+                var now = item.SharedFields.GetValueOrDefault(f);
+                if (now == row.Fields.GetValueOrDefault(f)) continue;
+                dirty = true;
+                if (now is null) row.Fields.Remove(f); else row.Fields[f] = now;
+            }
+            if (!dirty) continue;
+            await store.SavePublishedAsync(row, ct);
+            restructured.Add(row);
+            changed.Add(item.Id);
+        }
+    }
+
+    /// <summary>
+    /// After a template's standard values or layout change: rebuilds every live page made from it (or from a template that
+    /// inherits from it), and every page that reads one of those items, so the live site shows the change. Admin only.
+    /// </summary>
+    public async Task<int> PublishTemplateAsync(UserContext user, Guid templateId, CancellationToken ct = default)
+    {
+        if (!user.IsAdmin) throw KeystoneException.Forbidden("Only Admins can publish template changes.");
+        await templates.RequireAsync(templateId, ct);
+        var family = await templates.SelfAndDerivedAsync(templateId, ct);
+        var rows = (await store.GetAllPublishedAsync(null, ct)).Where(p => family.Contains(p.TemplateId)).ToList();
+        if (rows.Count == 0) return 0;
+        var routes = await RebuildAsync(rows.Select(r => r.ItemId).Distinct().ToList(), ct);
+        await BumpGenerationAsync(ct);
+        await IndexAsync(rows, [], ct);
+        await cdn.PurgeAsync(routes.Select(r => SurrogateKeys.Route(r.Language, r.Route)).Concat(rows.Select(r => SurrogateKeys.Item(r.ItemId)).Distinct()).ToList(), ct);
+        await NotifyAsync(Guid.NewGuid(), user.Name, false, options.Languages, [], routes, [], ct);
+        return routes.Count;
     }
 
     /// <summary>Items that can't be taken off the site: the tree root and the default site's home page.</summary>
@@ -279,7 +327,19 @@ public sealed class PublishService(
             foreach (var item in roots)
             {
                 var full = await store.GetItemAsync(item.Id, ct);
-                foreach (var ds in full?.Layout?.Renderings.Select(x => x.DataSource).OfType<Guid>() ?? [])
+                var datasources = new HashSet<Guid>();
+                if (full?.Layout is not null)
+                    foreach (var lang in job.Languages)
+                    {
+                        var pick = ContentService.PickPublishable(await store.GetVersionsAsync(full.Id, lang, ct), await templates.UsesWorkflowAsync(full.TemplateId, ct));
+                        var layout = await templates.EffectiveLayoutAsync(full.TemplateId, full.Layout, pick?.FinalLayout, ct);
+                        foreach (var ren in layout?.Renderings ?? [])
+                        {
+                            if (ren.DataSource is Guid d) datasources.Add(d);
+                            foreach (var rule in ren.Personalization ?? []) if (rule.DataSource is Guid pd) datasources.Add(pd);
+                        }
+                    }
+                foreach (var ds in datasources)
                 {
                     // Include unpublished ancestors first so the datasource isn't skipped for a missing parent.
                     var chain = (await tree.SelfAndAncestorsAsync(ds, ct)).Reverse();
@@ -302,10 +362,13 @@ public sealed class PublishService(
         var result = new List<Item>();
         foreach (var lang in languages)
             foreach (var v in await store.GetVersionsAsync(item.Id, lang, ct))
+            {
+                var values = await templates.ValuesAsync(item, lang, v, ct);
                 foreach (var f in imageFields)
-                    if (v.Fields.TryGetValue(f, out var raw) && Guid.TryParse(raw, out var mid))
+                    if (values.TryGetValue(f, out var raw) && Guid.TryParse(raw, out var mid))
                         foreach (var a in (await tree.SelfAndAncestorsAsync(mid, ct)).Reverse())
                             if (a.Id == mid || (await store.GetPublishedAllLanguagesAsync(a.Id, ct)).Count == 0) result.Add(a);
+            }
         return result;
     }
 
@@ -441,13 +504,15 @@ public sealed class MasterIndexQueue(IServiceScopeFactory scopes, ILogger<Master
                 if (deleted) { await search.DeleteAsync("master", [id], stoppingToken); continue; }
                 var store = sp.GetRequiredService<IKeystoneStore>();
                 var factory = sp.GetRequiredService<SearchDocumentFactory>();
+                var templates = sp.GetRequiredService<TemplateService>();
                 var item = await store.GetItemAsync(id, stoppingToken);
                 if (item is null) { await search.DeleteAsync("master", [id], stoppingToken); continue; }
                 var docs = new List<SearchDocument>();
                 foreach (var g in (await store.GetVersionsAsync(id, null, stoppingToken)).GroupBy(v => v.Language))
                 {
                     var v = g.MaxBy(x => x.Number)!;
-                    docs.Add(await factory.CreateAsync(item.Id, item.Name, item.TemplateId, item.Path, item.ParentId, item.Layout != null, v.Language, v.Fields, v.UpdatedUtc, stoppingToken));
+                    docs.Add(await factory.CreateAsync(item.Id, item.Name, item.TemplateId, item.Path, item.ParentId, item.Layout != null, v.Language,
+                        await templates.ValuesAsync(item, v.Language, v, stoppingToken), v.UpdatedUtc, stoppingToken));
                 }
                 await search.IndexAsync("master", docs, stoppingToken);
             }

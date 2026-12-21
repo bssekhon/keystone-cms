@@ -274,7 +274,9 @@ public sealed partial class SiteService(IKeystoneStore store, ItemTree tree, Tem
         var contentRoot = await tree.FindByPathAsync(ContentPath, ct) ?? throw KeystoneException.NotFound(ContentPath);
         var folder = await content.CreateAsync(user, contentRoot.Id, FolderSetup.FolderTemplateId, name, options.DefaultLanguage, ct);
         var home = await content.CreateAsync(user, folder.Id, pageTemplate, "Home", lang, anyTemplate: true, ct);
-        if (defaultHome?.Layout is { } layout) await content.UpdateLayoutAsync(user, home.Id, layout.Clone(), ct);
+        // The new home page starts with the default home page's shared layout (its template's layout plus that page's changes).
+        if (defaultHome?.Layout is { } layout)
+            await content.UpdateLayoutAsync(user, home.Id, LayoutMerge.Apply(await templates.TemplateLayoutAsync(defaultHome.TemplateId, ct), layout), ct);
         var homeVersion = (await store.GetVersionsAsync(home.Id, lang, ct)).LastOrDefault()?.Number ?? 1;
         await content.UpdateFieldsAsync(user, home.Id, lang, homeVersion, new Dictionary<string, string?> { ["Title"] = name }, ct);
         var dataTemplate = defaultHome is null ? null : (await tree.FindByPathAsync(defaultHome.Path + "/Data", ct))?.TemplateId;

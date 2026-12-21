@@ -105,3 +105,14 @@ button[disabled] { opacity: .6; cursor: progress; }
 
 /* Development only: a rendering with no React component yet */
 .missing { border: 2px dashed #d08700; background: #fff8e6; padding: 1rem; margin: 1rem 0; border-radius: var(--radius); }
+
+/* Containers: Columns (Split 50-50 | 33-67 | 67-33, Stack on small screens) and Section (Theme light | dark | accent) */
+.cols { display: grid; gap: 2rem; margin: 2rem 0; }
+.cols > div { min-width: 0; }
+@media (min-width: 800px) { .cols.s50-50 { grid-template-columns: 1fr 1fr; } .cols.s33-67 { grid-template-columns: 1fr 2fr; } .cols.s67-33 { grid-template-columns: 2fr 1fr; } }
+@media (max-width: 799px) { .cols:not(.stack) { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
+.sec { padding: 2rem 0; margin: 2rem 0; }
+.sec.dark { background: #16191d; color: #fff; padding-inline: 1.5rem; border-radius: var(--radius); }
+.sec.accent { background: #eef3ff; padding-inline: 1.5rem; border-radius: var(--radius); }
+.tb { margin: 0 0 1.5rem; }
+.tb h3 { margin: 0 0 .5rem; }

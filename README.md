@@ -97,9 +97,13 @@ Anywhere else (CI, Linux): `dotnet run --project src/Keystone.Cli -- ser push --
 
 * **Module file** `serialization/keystone.module.json` (created by the first pull): includes with `path`, `scope`
   (`SingleItem`, `ItemAndChildren`, `ItemAndDescendants`), `exclude` paths and `allowedPushOperations`
-  (`CreateOnly`, `CreateAndUpdate`, `CreateUpdateAndDelete`), plus `templates` and `security` switches.
-* **Files**: one JSON file per item under `items/<include>/`, mirroring the tree, with every language and version,
-  the shared layout, security rules and media (bytes in a `.media` file next to it). Templates go in `templates/`.
+  (`CreateOnly`, `CreateAndUpdate`, `CreateUpdateAndDelete`), plus `security` (true/false) and `templates`:
+  `true` (all, the default), `false`, or a list of names where a trailing `*` matches the start
+  (`"templates": ["Page", "Event*"]`). Template files not in the list are skipped on push with a warning.
+* **Files**: one JSON file per item under `items/<include>/`, mirroring the tree, with every language and version
+  (and each version's final layout changes), the shared layout (as changes over the template's layout), shared and
+  unversioned field values, security rules and media (bytes in a `.media` file next to it). Templates go in
+  `templates/`. Files written before layout inheritance hold whole layouts; push reads them as changes over the template.
   Output is stable (sorted, LF), so git diffs show real changes only.
 * **Push** makes items match disk: creates, updates (including versions), and deletes items in scope that aren't on
   disk when the include allows it. It runs a preview first and writes nothing if any file has a problem. It
@@ -345,6 +349,41 @@ and, in workflow, approved. New versions are publishable.
   awaiting-approval versions are always kept, and the workflow history stays. `0` turns it off.
 * Serialization writes `"publishable": false` for unticked versions; publishable versions' files don't change.
 
+## Layouts: template, shared and final
+
+A page's presentation is built in three layers, the way standard values work for fields:
+
+1. **The template's layout** (Templates → *Layout*): every page made from the template, or from one that inherits from
+   it, starts from it. Changing it changes those pages at once in master.
+2. **The shared layout** (Presentation tab → *Shared layout*): the page's own changes, shared by every language and
+   version. Only the changes are stored (renderings added, changed, removed, reordered), so later template changes
+   still reach the page.
+3. **The final layout** (Presentation tab → *This version*, and the Experience Editor): changes for one language
+   version. Like a field change, editing an approved version first creates a new draft, so it goes through workflow.
+
+The Presentation tab marks each rendering *From template*, *Shared* or *This version*. Shared layout changes skip
+workflow and go live with the next publish of the page (the publish status says "shared changes not published" until
+then). A template change goes live with **Publish template changes** on the Templates page, which rebuilds the live
+pages that use it (or with any rebuild). Stores created before this were upgraded once at CM startup
+(`upgrade:layouts`): whole page layouts became changes over their template's layout.
+
+**Containers (nested placeholders).** A rendering can have placeholders of its own (its *Placeholders* field, such as
+`column-left, column-right`). On the page they're keyed `column-left-{rendering uid}`; placeholder settings are set
+per name (`column-left`). Layout JSON puts them inside the component: `"placeholders": { "column-left": [ ... ] }`.
+Removing a container removes what it holds. Seeded: **Columns** (`column-left`, `column-right`), **Section**
+(`section-content`) and **Text Block** (a heading and rich text, datasource in the page's `Data` folder).
+
+**Typed parameters.** A rendering's *ParametersTemplate* names a template whose fields are its parameters (droplist,
+checkbox, number, text). The Presentation tab shows a control per field, saves are checked (unknown names and values
+outside a droplist are refused), and Layout JSON outputs every parameter typed (`"Stack": true`), with the template's
+standard value when the page sets none. Columns has *Split* (50-50 | 33-67 | 67-33) and *Stack*; Section has
+*Heading* and *Theme* (light | dark | accent).
+
+**Datasource location and template.** A rendering's *DatasourceTemplate* says what content it uses and
+*DatasourceLocation* where it lives: an absolute path (`/keystone/forms`) or a path under the page (`./Data`). The
+content picker lists that template's items, those in the location first, and **Create new** makes one there (creating
+`./Data` under the page if needed); the template is allowed there whatever the insert options say.
+
 ## Templates
 
 Admins manage templates from **Templates** in the left sidebar (Analytics is there too; the content tree is below them).
@@ -355,12 +394,20 @@ Admins manage templates from **Templates** in the left sidebar (Analytics is the
   * **Can be created under**: templates that get it as an insert option, so authors see it in **+ Insert** there,
   * **Children it allows**: its own insert options,
   * **Use workflow** (Draft → Awaiting approval → Approved).
-* Then **Add a field** (section, name, type, optional standard value; a multilist can list renderings or the items of
-  a template). **Settings** changes base templates, insert options and workflow later; loops and field-name clashes
-  between inherited templates are refused.
+* Then **Add a field** (section, name, type, sharing, optional standard value; a multilist can list renderings or the
+  items of a template; a droplist takes its values as `a|b|c`). **Edit** on a field changes its type, source, sharing
+  and standard value. **Settings** changes base templates, insert options and workflow later; loops and field-name
+  clashes between inherited templates are refused.
+* **Field sharing**: *Versioned* (the default: a value per version), *Unversioned* (one value per language, the same in
+  every version) or *Shared* (one value for every language and version). Shared and unversioned values live on the
+  item: changing them creates no version and skips workflow; they go live with the next publish of the item (any
+  language, for shared). Changing a field's sharing moves its values: to shared, the default language's latest value;
+  to unversioned, each language's latest value; back to versioned, the value is copied into every version.
+* **Standard values** are read live: items without their own value show a new standard value at once in master.
 * Template IDs come from the name (StableId), so the same template made in two environments matches, and
   `keystone ser pull/push` carries templates across. Templates can't be renamed or deleted from the admin yet.
-* After changing templates, **Rebuild web routes** so the published JSON includes new fields.
+* After changing standard values, the layout or fields, **Publish template changes** rebuilds the live pages made
+  from the template (and from templates inheriting from it). **Rebuild web routes** rebuilds every route.
 
 ## AI integration
 
@@ -485,11 +532,13 @@ serialized like any item; no publishing needed, because reports run on CM and re
 | Sitecore | Keystone |
 |---|---|
 | Templates, base templates, standard values, `$name` | `Template` + `TemplateDefinition`; `TemplateService` resolves inheritance and standard values |
-| Items, versions, languages | `Item` (shared: name, path, layout) + `ItemVersion` (per language and number, field values as JSON) |
+| Items, versions, languages | `Item` (shared: name, path, shared layout, shared/unversioned values) + `ItemVersion` (per language and number, field values and final layout as JSON) |
 | Insert options | `TemplateDefinition.InsertOptions`, enforced on create |
 | Workflow (Draft → Awaiting Approval → Approved) | `ContentService.WorkflowAsync`; editing an approved version creates a new draft |
 | Security Editor (read/write/create/delete, inheritance) | `AccessService`; nearest rule wins, a user rule beats its role's rule, hidden parents hide branches |
-| Presentation details, placeholders, datasources | Shared `LayoutDefinition` on the item |
+| Presentation details (standard values, shared and final layout) | Template `DefaultLayout`, `Item.Layout` and `ItemVersion.FinalLayout` as `LayoutDelta`s, merged by `LayoutMerge` |
+| Dynamic placeholders, rendering parameters templates, datasource location/template | `name-{uid}` keys (`PlaceholderKeys`), the rendering's ParametersTemplate, DatasourceTemplate and DatasourceLocation fields |
+| Shared and unversioned fields | `FieldDefinition.Sharing`, values in `Item.SharedFields` / `Item.UnversionedFields` |
 | Placeholder Settings | Items under `/keystone/layout/Placeholder Settings` (allowed renderings, max components, editable) |
 | Renderings, Rendering Contents Resolvers | Items under `/keystone/layout/Renderings`; `IComponentResolver` (Navigation, CardList) |
 | master and web databases, publishing | Master tables + `Published*` tables; `PublishService` (smart publish, related items, parent checks) |

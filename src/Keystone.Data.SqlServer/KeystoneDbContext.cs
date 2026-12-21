@@ -70,6 +70,8 @@ public sealed class KeystoneDbContext(DbContextOptions<KeystoneDbContext> option
             e.HasIndex(x => x.Path);
             e.HasIndex(x => x.TemplateId);
             JsonColumn(e, x => x.Layout);
+            JsonColumn(e, x => x.SharedFields);
+            JsonColumn(e, x => x.UnversionedFields);
         });
         b.Entity<ItemVersion>(e =>
         {
@@ -79,6 +81,7 @@ public sealed class KeystoneDbContext(DbContextOptions<KeystoneDbContext> option
             e.Property(x => x.UpdatedBy).HasMaxLength(200);
             e.HasIndex(x => new { x.ItemId, x.Language, x.Number }).IsUnique();
             JsonColumn(e, x => x.Fields);
+            JsonColumn(e, x => x.FinalLayout);
         });
         b.Entity<WorkflowEvent>(e =>
         {
@@ -164,6 +167,7 @@ public sealed class KeystoneDbContext(DbContextOptions<KeystoneDbContext> option
             e.HasIndex(x => new { x.ParentId, x.Language });
             JsonColumn(e, x => x.Fields);
             JsonColumn(e, x => x.Layout);
+            JsonColumn(e, x => x.FinalLayout);
         });
         b.Entity<PublishedRoute>(e =>
         {

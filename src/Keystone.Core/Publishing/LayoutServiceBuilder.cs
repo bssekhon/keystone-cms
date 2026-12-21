@@ -46,51 +46,15 @@ public sealed class LayoutServiceBuilder(TemplateService templates, LayoutRegist
         if (page?.Layout is null) return null;
         var renderings = await layouts.RenderingsAsync(ct);
 
+        // Top-level placeholders, in the order they first appear. Components with placeholders of their own (containers)
+        // carry them as "placeholders" inside the component, filled from the renderings keyed "name-{uid}".
+        var all = page.Layout.Renderings;
         var placeholders = new JsonObject();
-        foreach (var key in page.Layout.Renderings.Select(r => r.Placeholder).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var key in all.Select(r => r.Placeholder).Where(k => PlaceholderKeys.Parse(k).Owner is null).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var list = new JsonArray();
-            foreach (var r in page.Layout.Renderings.Where(r => string.Equals(r.Placeholder, key, StringComparison.OrdinalIgnoreCase)))
-            {
-                var def = renderings.FirstOrDefault(d => string.Equals(d.Name, r.Rendering, StringComparison.OrdinalIgnoreCase));
-                var componentName = def?.ComponentName ?? r.Rendering.Replace(" ", "");
-                var ds = r.DataSource is Guid d ? await source.GetAsync(d, language, ct) : null;
-                var fields = await ComponentFieldsAsync(source, page, r, ds, componentName, language, ct);
-                var component = new JsonObject
-                {
-                    ["uid"] = r.Uid.ToString(),
-                    ["componentName"] = componentName,
-                    ["dataSource"] = r.DataSource?.ToString("B").ToUpperInvariant() ?? "",
-                    ["params"] = new JsonObject(r.Parameters.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)JsonValue.Create(p.Value)))),
-                };
-                if (fields != null) component["fields"] = fields;
-                if (editing && r.DataSource is Guid missing && ds is null) component["dataSourceMissing"] = true;
-                if (r.Personalization is { Count: > 0 } rules)
-                {
-                    // Every variant is prebuilt here (its datasource reads are recorded as route dependencies, so publishing
-                    // that content rebuilds this route). CD picks one per request and strips this block.
-                    var variants = new JsonArray();
-                    foreach (var rule in rules)
-                    {
-                        var v = new JsonObject
-                        {
-                            ["id"] = rule.Id.ToString(), ["name"] = rule.Name, ["match"] = rule.Match,
-                            ["conditions"] = await personalization.ConditionsAsync(rule.Conditions, ct), ["action"] = rule.Action,
-                        };
-                        if (rule.Action == Keystone.Core.Personalization.RuleActions.DataSource && rule.DataSource is Guid vid)
-                        {
-                            var vds = await source.GetAsync(vid, language, ct);
-                            if (vds is null && !editing) continue; // that content isn't published (in this language): skip the rule
-                            v["dataSource"] = vid.ToString("B").ToUpperInvariant();
-                            var vr = new RenderingReference { Uid = r.Uid, Placeholder = r.Placeholder, Rendering = r.Rendering, DataSource = vid, Parameters = r.Parameters };
-                            if (await ComponentFieldsAsync(source, page, vr, vds, componentName, language, ct) is JsonNode vf) v["fields"] = vf;
-                        }
-                        variants.Add(v);
-                    }
-                    if (variants.Count > 0) component[Keystone.Core.Personalization.PersonalizationEngine.Key] = new JsonObject { ["variants"] = variants };
-                }
-                list.Add(component);
-            }
+            foreach (var r in all.Where(r => string.Equals(r.Placeholder, key, StringComparison.OrdinalIgnoreCase)))
+                list.Add(await ComponentAsync(source, page, r, renderings, language, editing, 0, ct));
             placeholders[key] = list;
         }
 
@@ -121,6 +85,87 @@ public sealed class LayoutServiceBuilder(TemplateService templates, LayoutRegist
                 }
             }
         };
+    }
+
+    private async Task<JsonObject> ComponentAsync(IContentSource source, ContentNode page, RenderingReference r, IReadOnlyList<RenderingDefinition> renderings,
+        string language, bool editing, int depth, CancellationToken ct)
+    {
+        var def = renderings.FirstOrDefault(d => string.Equals(d.Name, r.Rendering, StringComparison.OrdinalIgnoreCase));
+        var componentName = def?.ComponentName ?? r.Rendering.Replace(" ", "");
+        var ds = r.DataSource is Guid d ? await source.GetAsync(d, language, ct) : null;
+        var fields = await ComponentFieldsAsync(source, page, r, ds, componentName, language, ct);
+        var component = new JsonObject
+        {
+            ["uid"] = r.Uid.ToString(),
+            ["componentName"] = componentName,
+            ["dataSource"] = r.DataSource?.ToString("B").ToUpperInvariant() ?? "",
+            ["params"] = await ParamsAsync(def, r.Parameters, ct),
+        };
+        if (fields != null) component["fields"] = fields;
+        if (editing && r.DataSource is Guid && ds is null) component["dataSourceMissing"] = true;
+        if (r.Personalization is { Count: > 0 } rules)
+        {
+            // Every variant is prebuilt here (its datasource reads are recorded as route dependencies, so publishing
+            // that content rebuilds this route). CD picks one per request and strips this block.
+            var variants = new JsonArray();
+            foreach (var rule in rules)
+            {
+                var v = new JsonObject
+                {
+                    ["id"] = rule.Id.ToString(), ["name"] = rule.Name, ["match"] = rule.Match,
+                    ["conditions"] = await personalization.ConditionsAsync(rule.Conditions, ct), ["action"] = rule.Action,
+                };
+                if (rule.Action == Keystone.Core.Personalization.RuleActions.DataSource && rule.DataSource is Guid vid)
+                {
+                    var vds = await source.GetAsync(vid, language, ct);
+                    if (vds is null && !editing) continue; // that content isn't published (in this language): skip the rule
+                    v["dataSource"] = vid.ToString("B").ToUpperInvariant();
+                    var vr = new RenderingReference { Uid = r.Uid, Placeholder = r.Placeholder, Rendering = r.Rendering, DataSource = vid, Parameters = r.Parameters };
+                    if (await ComponentFieldsAsync(source, page, vr, vds, componentName, language, ct) is JsonNode vf) v["fields"] = vf;
+                }
+                variants.Add(v);
+            }
+            if (variants.Count > 0) component[Keystone.Core.Personalization.PersonalizationEngine.Key] = new JsonObject { ["variants"] = variants };
+        }
+        if (def is { Placeholders.Count: > 0 } && depth < 8)
+        {
+            var inner = new JsonObject();
+            foreach (var name in def.Placeholders)
+            {
+                var key = PlaceholderKeys.Nested(name, r.Uid);
+                var list = new JsonArray();
+                foreach (var child in page.Layout!.Renderings.Where(x => string.Equals(x.Placeholder, key, StringComparison.OrdinalIgnoreCase)))
+                    list.Add(await ComponentAsync(source, page, child, renderings, language, editing, depth + 1, ct));
+                inner[name] = list;
+            }
+            component["placeholders"] = inner;
+        }
+        return component;
+    }
+
+    /// <summary>
+    /// Rendering parameters. With a parameters template, every parameter field is output with its type (checkbox = bool,
+    /// number = number) and the template's standard value when the page doesn't set one; otherwise the text pairs as stored.
+    /// </summary>
+    private async Task<JsonObject> ParamsAsync(RenderingDefinition? def, Dictionary<string, string> raw, CancellationToken ct)
+    {
+        if (def?.ParametersTemplate is { } name && await templates.FindByNameAsync(name, ct) is { } pt)
+        {
+            var result = new JsonObject();
+            foreach (var f in await templates.FieldsAsync(pt.Id, ct))
+            {
+                var v = raw.FirstOrDefault(kv => string.Equals(kv.Key, f.Name, StringComparison.OrdinalIgnoreCase)).Value
+                    ?? await templates.StandardValueAsync(pt.Id, f.Name, ct) ?? "";
+                result[f.Name] = f.Type switch
+                {
+                    FieldTypes.Checkbox => JsonValue.Create(v == "1"),
+                    FieldTypes.Number => decimal.TryParse(v, NumberStyles.Number, CultureInfo.InvariantCulture, out var n) ? JsonValue.Create(n) : null,
+                    _ => JsonValue.Create(v)
+                };
+            }
+            return result;
+        }
+        return new JsonObject(raw.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)JsonValue.Create(p.Value))));
     }
 
     private async Task<JsonNode?> ComponentFieldsAsync(IContentSource source, ContentNode page, RenderingReference r, ContentNode? ds, string componentName, string language, CancellationToken ct)

@@ -57,7 +57,12 @@ export function MyThing({ rendering, page }: ComponentProps) {
    dashed box naming the missing component; production renders nothing for it.
 
 `rendering.fields` holds the datasource's fields (`{ value }` each) or what a resolver computed (navigation items,
-cards, a form). `page.route.fields` holds the page item's own fields.
+cards, a form). `page.route.fields` holds the page item's own fields. `rendering.params` holds its parameters; with a
+parameters template they are typed (`true`, numbers) and all present.
+
+**Containers.** A rendering with placeholders of its own gets them in `rendering.placeholders`; render each with
+`<Placeholder name="column-left" renderings={rendering.placeholders?.['column-left'] ?? []} page={page} />` (see
+`Containers.tsx`: Columns and Section). Components inside can be containers too.
 
 ## Caching and publishing
 

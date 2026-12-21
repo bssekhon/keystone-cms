@@ -19,8 +19,11 @@ public sealed class SerializationModule
     public const string DefaultFileName = "keystone.module.json";
 
     public List<IncludeRule> Items { get; set; } = [];
-    /// <summary>Serialize every template. Templates are created and updated on push, never deleted.</summary>
-    public bool Templates { get; set; } = true;
+    /// <summary>
+    /// Which templates to serialize: true (every template, the default), false (none) or a list of names, where a trailing *
+    /// matches the start ("Event*"). Templates are created and updated on push, never deleted.
+    /// </summary>
+    public TemplateSelection Templates { get; set; } = TemplateSelection.Everything;
     /// <summary>Serialize item security rules. User rules are written by user name and matched by name on push.</summary>
     public bool Security { get; set; } = true;
 
@@ -59,6 +62,42 @@ public sealed class SerializationModule
             foreach (var b in Items)
                 if (a != b && b.Covers(a.Path))
                     throw new InvalidDataException($"Includes '{a.Name}' and '{b.Name}' overlap. Exclude {a.Path} from '{b.Name}' or remove one of them.");
+    }
+}
+
+/// <summary>The module's "templates" value: true, false, or a list of template names (a trailing * matches the start).</summary>
+[JsonConverter(typeof(TemplateSelectionConverter))]
+public sealed class TemplateSelection
+{
+    public bool All { get; init; }
+    public IReadOnlyList<string> Names { get; init; } = [];
+    public static TemplateSelection Everything => new() { All = true };
+    public static TemplateSelection Nothing => new();
+    public bool Any => All || Names.Count > 0;
+
+    public bool Includes(string templateName) => All || Names.Any(n => n.EndsWith('*')
+        ? templateName.StartsWith(n[..^1], StringComparison.OrdinalIgnoreCase)
+        : string.Equals(n, templateName, StringComparison.OrdinalIgnoreCase));
+}
+
+public sealed class TemplateSelectionConverter : JsonConverter<TemplateSelection>
+{
+    public override TemplateSelection Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.TokenType switch
+    {
+        JsonTokenType.True => TemplateSelection.Everything,
+        JsonTokenType.False or JsonTokenType.Null => TemplateSelection.Nothing,
+        JsonTokenType.StartArray => new TemplateSelection
+        {
+            Names = (JsonSerializer.Deserialize<List<string>>(ref reader, options) ?? []).Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToList()
+        },
+        _ => throw new JsonException("\"templates\" must be true, false or a list of template names.")
+    };
+
+    public override void Write(Utf8JsonWriter writer, TemplateSelection value, JsonSerializerOptions options)
+    {
+        if (value.All) writer.WriteBooleanValue(true);
+        else if (value.Names.Count == 0) writer.WriteBooleanValue(false);
+        else JsonSerializer.Serialize(writer, value.Names, options);
     }
 }
 
@@ -101,7 +140,12 @@ public sealed class SerializedItem
     /// <summary>For people reading the file; push goes by <see cref="Template"/>.</summary>
     public string? TemplateName { get; set; }
     public int SortOrder { get; set; }
-    public LayoutDefinition? Layout { get; set; }
+    /// <summary>The shared layout: changes over the template's layout (files from before layout inheritance hold a whole layout).</summary>
+    public LayoutDelta? Layout { get; set; }
+    /// <summary>Shared field values.</summary>
+    public SortedDictionary<string, string>? Shared { get; set; }
+    /// <summary>Unversioned field values by language.</summary>
+    public SortedDictionary<string, SortedDictionary<string, string>>? Unversioned { get; set; }
     public List<SerializedRule>? Security { get; set; }
     public SerializedMedia? Media { get; set; }
     public SortedDictionary<string, List<SerializedVersion>> Languages { get; set; } = new(StringComparer.Ordinal);
@@ -117,6 +161,8 @@ public sealed class SerializedVersion
     /// <summary>Written only when false, so files of publishable versions don't change.</summary>
     public bool? Publishable { get; set; }
     public SortedDictionary<string, string> Fields { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>This version's final layout changes, if any.</summary>
+    public LayoutDelta? FinalLayout { get; set; }
 }
 
 /// <summary>Account is "role:Author" or "user:keystone\name" (user IDs differ between environments).</summary>

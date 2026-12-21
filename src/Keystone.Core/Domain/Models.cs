@@ -18,8 +18,22 @@ public static class FieldTypes
     public const string Text = "text", MultiLine = "multiline", Rich = "rich", Checkbox = "checkbox",
         Date = "date", Image = "image", Number = "number", Multilist = "multilist",
         /// <summary>One item, stored as its ID. Source "pages" lists pages; "template:A,B" lists items of those templates.</summary>
-        Droplink = "droplink";
-    public static readonly string[] All = [Text, MultiLine, Rich, Checkbox, Date, Image, Number, Multilist, Droplink];
+        Droplink = "droplink",
+        /// <summary>One of a fixed list of values: Source "a|b|c" (stored as the value).</summary>
+        Droplist = "droplist";
+    public static readonly string[] All = [Text, MultiLine, Rich, Checkbox, Date, Image, Number, Multilist, Droplink, Droplist];
+}
+
+/// <summary>
+/// Where a field's value is kept. Versioned (default): each version of each language has its own value. Unversioned: one value
+/// per language, the same in every version. Shared: one value for the item, the same in every language and version.
+/// Unversioned and shared values are changed in place (no new version, no workflow) and go live with the item's next publish.
+/// </summary>
+public static class FieldSharing
+{
+    public const string Versioned = "versioned", Unversioned = "unversioned", Shared = "shared";
+    public static readonly string[] All = [Versioned, Unversioned, Shared];
+    public static string Normalize(string? s) => All.FirstOrDefault(a => string.Equals(a, s, StringComparison.OrdinalIgnoreCase)) ?? Versioned;
 }
 
 /// <summary>A content item in the master database. Field values live on <see cref="ItemVersion"/>.</summary>
@@ -32,8 +46,15 @@ public class Item
     /// <summary>Materialized path, e.g. /keystone/content/Home/About. Indexed for branch queries.</summary>
     public string Path { get; set; } = "";
     public int SortOrder { get; set; }
-    /// <summary>Shared layout (same for every language and version).</summary>
-    public LayoutDefinition? Layout { get; set; }
+    /// <summary>
+    /// Shared layout: changes over the template's layout, the same in every language and version (null = not a page).
+    /// Each version adds its own changes on top (<see cref="ItemVersion.FinalLayout"/>); see <see cref="LayoutMerge"/>.
+    /// </summary>
+    public LayoutDelta? Layout { get; set; }
+    /// <summary>Values of shared fields (one per item).</summary>
+    public Dictionary<string, string> SharedFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Values of unversioned fields, by language.</summary>
+    public Dictionary<string, Dictionary<string, string>> UnversionedFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
     public string CreatedBy { get; set; } = "";
 }
@@ -44,7 +65,10 @@ public class ItemVersion
     public Guid ItemId { get; set; }
     public string Language { get; set; } = "en";
     public int Number { get; set; }
+    /// <summary>Values of versioned fields (shared and unversioned ones live on the item).</summary>
     public Dictionary<string, string> Fields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Final layout: this version's changes over the item's shared layout (null = none).</summary>
+    public LayoutDelta? FinalLayout { get; set; }
     public WorkflowState State { get; set; }
     /// <summary>Unticked versions are never sent to web; publishing uses the newest publishable (and, in workflow, approved) one.</summary>
     public bool Publishable { get; set; } = true;
@@ -93,6 +117,8 @@ public class FieldDefinition
     public string Type { get; set; } = FieldTypes.Text;
     /// <summary>For multilist: where options come from, e.g. "renderings".</summary>
     public string? Source { get; set; }
+    /// <summary>unversioned or shared; null = versioned (the default, left out of stored JSON). See <see cref="FieldSharing"/>.</summary>
+    public string? Sharing { get; set; }
 }
 
 public class LayoutDefinition
@@ -100,23 +126,7 @@ public class LayoutDefinition
     public string Layout { get; set; } = "Main Layout";
     public List<RenderingReference> Renderings { get; set; } = [];
 
-    public LayoutDefinition Clone(bool newUids = false) => new()
-    {
-        Layout = Layout,
-        Renderings = Renderings.Select(r => new RenderingReference
-        {
-            Uid = newUids ? Guid.NewGuid() : r.Uid,
-            Placeholder = r.Placeholder,
-            Rendering = r.Rendering,
-            DataSource = r.DataSource,
-            Parameters = new Dictionary<string, string>(r.Parameters),
-            Personalization = r.Personalization.Select(p => new Keystone.Core.Personalization.PersonalizationRule
-            {
-                Id = newUids ? Guid.NewGuid() : p.Id, Name = p.Name, Match = p.Match, Action = p.Action, DataSource = p.DataSource,
-                Conditions = p.Conditions.Select(c => new Keystone.Core.Personalization.RuleCondition { Type = c.Type, Value = c.Value, Not = c.Not }).ToList()
-            }).ToList()
-        }).ToList()
-    };
+    public LayoutDefinition Clone() => new() { Layout = Layout, Renderings = Renderings.Select(r => r.Clone()).ToList() };
 }
 
 public class RenderingReference
@@ -128,6 +138,17 @@ public class RenderingReference
     public Dictionary<string, string> Parameters { get; set; } = [];
     /// <summary>Personalization rules, tried in order (see Keystone.Core.Personalization).</summary>
     public List<Keystone.Core.Personalization.PersonalizationRule> Personalization { get; set; } = [];
+
+    public RenderingReference Clone() => new()
+    {
+        Uid = Uid, Placeholder = Placeholder, Rendering = Rendering, DataSource = DataSource,
+        Parameters = new Dictionary<string, string>(Parameters),
+        Personalization = (Personalization ?? []).Select(p => new Keystone.Core.Personalization.PersonalizationRule
+        {
+            Id = p.Id, Name = p.Name, Match = p.Match, Action = p.Action, DataSource = p.DataSource,
+            Conditions = p.Conditions.Select(c => new Keystone.Core.Personalization.RuleCondition { Type = c.Type, Value = c.Value, Not = c.Not }).ToList()
+        }).ToList()
+    };
 }
 
 /// <summary>An item version copied to the web database by publishing.</summary>
@@ -141,8 +162,12 @@ public class PublishedItem
     public string Name { get; set; } = "";
     public string Path { get; set; } = "";
     public int SortOrder { get; set; }
+    /// <summary>Every field's value as published: versioned, unversioned and shared values together.</summary>
     public Dictionary<string, string> Fields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public LayoutDefinition? Layout { get; set; }
+    /// <summary>The shared layout as published (changes over the template's layout; null = not a page).</summary>
+    public LayoutDelta? Layout { get; set; }
+    /// <summary>The published version's final layout changes.</summary>
+    public LayoutDelta? FinalLayout { get; set; }
     public DateTime PublishedUtc { get; set; } = DateTime.UtcNow;
 }
 

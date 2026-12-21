@@ -3,7 +3,17 @@ using Keystone.Core.Domain;
 
 namespace Keystone.Core.Services;
 
-public sealed record RenderingDefinition(Guid ItemId, string Name, string ComponentName, string? DatasourceTemplate);
+/// <param name="Placeholders">Names of the placeholders this component has inside it (containers such as columns or tabs).</param>
+/// <param name="ParametersTemplate">Template whose fields are the component's parameters (typed, with standard values).</param>
+/// <param name="DatasourceLocation">Where its content items live: an absolute path, or "./Data" under the page.</param>
+public sealed record RenderingDefinition(Guid ItemId, string Name, string ComponentName, string? DatasourceTemplate,
+    IReadOnlyList<string> Placeholders, string? ParametersTemplate, string? DatasourceLocation)
+{
+    /// <summary>The datasource folder's path for a page ("./Data" = the page's Data child), or null when none is set.</summary>
+    public string? LocationFor(string pagePath) => string.IsNullOrWhiteSpace(DatasourceLocation) ? null
+        : DatasourceLocation.StartsWith("./") ? pagePath + "/" + DatasourceLocation[2..].Trim('/')
+        : DatasourceLocation.StartsWith('/') ? DatasourceLocation.TrimEnd('/') : pagePath + "/" + DatasourceLocation.Trim('/');
+}
 public sealed record PlaceholderRule(Guid? ItemId, string Key, IReadOnlyList<string> Allowed, int Max, bool Editable);
 
 /// <summary>
@@ -27,8 +37,11 @@ public sealed class LayoutRegistry(IKeystoneStore store, ItemTree tree, Template
         {
             var f = await FieldsAsync(item, ct);
             var component = f.GetValueOrDefault("ComponentName");
+            string? Opt(string name) => string.IsNullOrWhiteSpace(f.GetValueOrDefault(name)) ? null : f[name].Trim();
             list.Add(new RenderingDefinition(item.Id, item.Name, string.IsNullOrWhiteSpace(component) ? item.Name.Replace(" ", "") : component,
-                string.IsNullOrWhiteSpace(f.GetValueOrDefault("DatasourceTemplate")) ? null : f["DatasourceTemplate"]));
+                Opt("DatasourceTemplate"),
+                (f.GetValueOrDefault("Placeholders") ?? "").Split([',', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                Opt("ParametersTemplate"), Opt("DatasourceLocation")));
         }
         return list;
     }
@@ -53,10 +66,14 @@ public sealed class LayoutRegistry(IKeystoneStore store, ItemTree tree, Template
         return list;
     }
 
-    /// <summary>Placeholders with no settings item accept any rendering.</summary>
+    /// <summary>
+    /// Placeholders with no settings item accept any rendering. A nested placeholder ("column-left-{uid}") uses the settings
+    /// for its name ("column-left").
+    /// </summary>
     public async Task<PlaceholderRule> RuleForAsync(string placeholder, CancellationToken ct = default)
     {
-        var rule = (await PlaceholderRulesAsync(ct)).FirstOrDefault(r => string.Equals(r.Key, placeholder, StringComparison.OrdinalIgnoreCase));
+        var name = PlaceholderKeys.Parse(placeholder).Name;
+        var rule = (await PlaceholderRulesAsync(ct)).FirstOrDefault(r => string.Equals(r.Key, name, StringComparison.OrdinalIgnoreCase));
         return rule ?? new PlaceholderRule(null, placeholder, (await RenderingsAsync(ct)).Select(r => r.Name).ToList(), 0, true);
     }
 }

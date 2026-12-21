@@ -4,7 +4,7 @@ using Keystone.Core.Services;
 
 namespace Keystone.Core.Publishing;
 
-/// <summary>An item as the Layout Service sees it: one language, one version, standard values applied.</summary>
+/// <summary>An item as the Layout Service sees it: one language, one version, standard values applied, layout merged (template + shared + final).</summary>
 public sealed record ContentNode(Guid Id, string Name, Guid? ParentId, Guid TemplateId, string TemplateName, string Path, int SortOrder,
     int Version, IReadOnlyDictionary<string, string> Fields, LayoutDefinition? Layout);
 
@@ -22,7 +22,7 @@ public sealed class WebContentSource(IKeystoneStore store, TemplateService templ
 
     private async Task<ContentNode> MapAsync(PublishedItem p, CancellationToken ct) =>
         new(p.ItemId, p.Name, p.ParentId, p.TemplateId, (await templates.GetAsync(p.TemplateId, ct))?.Name ?? "", p.Path, p.SortOrder, p.Version,
-            await templates.ResolveAsync(p.TemplateId, p.Name, p.Fields, ct), p.Layout);
+            await templates.ResolveAsync(p.TemplateId, p.Name, p.Fields, ct), await templates.EffectiveLayoutAsync(p.TemplateId, p.Layout, p.FinalLayout, ct));
 
     public async Task<ContentNode?> GetAsync(Guid id, string language, CancellationToken ct = default) =>
         await store.GetPublishedAsync(id, language, ct) is { } p ? await MapAsync(p, ct) : null;
@@ -46,7 +46,8 @@ public sealed class MasterContentSource(IKeystoneStore store, ItemTree tree, Tem
         var v = pinned != null && pinned.TryGetValue(item.Id, out var n) ? versions.FirstOrDefault(x => x.Number == n) : versions.LastOrDefault();
         if (v is null) return null;
         return new ContentNode(item.Id, item.Name, item.ParentId, item.TemplateId, (await templates.GetAsync(item.TemplateId, ct))?.Name ?? "", item.Path, item.SortOrder,
-            v.Number, await templates.ResolveAsync(item.TemplateId, item.Name, v.Fields, ct), item.Layout);
+            v.Number, await templates.ResolveAsync(item.TemplateId, item.Name, await templates.ValuesAsync(item, language, v, ct), ct),
+            await templates.EffectiveLayoutAsync(item.TemplateId, item.Layout, v.FinalLayout, ct));
     }
 
     public async Task<ContentNode?> GetAsync(Guid id, string language, CancellationToken ct = default) =>

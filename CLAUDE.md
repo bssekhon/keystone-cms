@@ -20,7 +20,7 @@ terms (templates, standard values, master/web, Layout Service, placeholder setti
 - `nextjs` – Next.js 16 + React 19 starter (App Router): catch-all page → CD `/api/layout/render`, components in
   `src/components/registry.ts`, forms proxied via `/api/forms/[id]`, publish webhook → `revalidateTag` at `/api/revalidate`,
   `proxy.ts` passes the path to the root layout for `<html lang>`. Port 3000. CD `GET /api/site` gives a site's languages.
-- `tests/Keystone.Tests` – xUnit, 93 tests. `build-offline.sh` runs them without NuGet via a shim.
+- `tests/Keystone.Tests` – xUnit, 101 tests. `build-offline.sh` runs them without NuGet via a shim.
 - `docker-compose.yml` – SQL Server + Solr + CM + 2 CD replicas.
 - `run-local.ps1` – no-Docker run on Windows: builds, starts CM + CD windows (LocalDB or file store, memory search); `-Stop` ends them.
 
@@ -131,6 +131,29 @@ terms (templates, standard values, master/web, Layout Service, placeholder setti
   case (checked in `ContentService` create/rename/move). `LoadAsync`: per language [lang, site default, global default], site
   before global. CD `GET /api/dictionary` (cached per generation; surrogate key `keystone-dictionary`); CM `/dictionary`
   (GET/POST/PUT, `POST /dictionary/publish`); admin `DictionaryView.tsx`; Next.js `getDictionary` + `t()`.
+- Layouts (`Domain/Layouts.cs`): template `DefaultLayout` → `Item.Layout` (shared `LayoutDelta`, non-null = page) →
+  `ItemVersion.FinalLayout` (per version). `LayoutMerge.Apply/Diff/Effective/FromLegacy/SameContent`; a delta holds
+  changed/added renderings, `Removed` uids and `Order`; Format 0 = a whole layout from before (read as is). Web rows keep
+  both deltas (`PublishedItem.Layout`/`FinalLayout`) and merge with the *current* template layout, so template changes go
+  live on rebuild: `PublishService.PublishTemplateAsync` (CM `POST /templates/{id}/publish`). `UpdateLayoutAsync(...,
+  lang, version, shared)` (CM `PUT /items/{id}/layout?shared=&lang=&version=` → {version}); final on an approved version =
+  `NewDraftAsync` first. `TemplateAdminService.SetLayoutAsync` (CM `PUT /templates/{id}/layout`). `LayoutSetup`
+  (`upgrade:layouts`, seeder too) added View Rendering fields Placeholders/ParametersTemplate/DatasourceLocation, Columns,
+  Section, Text Block, parameters templates, column-left/column-right/section-content settings, and migrated layouts
+  (`FromLegacy` matches template renderings by rendering+placeholder in order, skips personalized ones).
+- Nested placeholders: key `name-{uid}` (`PlaceholderKeys`); rules by name, max counts by full key; validation checks
+  the owner exists and declares the name, depth ≤ 8, no cycles; removing a container drops its children.
+  `LayoutServiceBuilder` nests `placeholders` in components and outputs typed `params` (parameters template + standard
+  values). CD `SiteRenderer` and Next.js `Containers.tsx` render Columns/Section/TextBlock.
+- Field sharing: `FieldDefinition.Sharing` (null = versioned, unversioned, shared); values in `Item.SharedFields` /
+  `Item.UnversionedFields[lang]`; always read via `TemplateService.ValuesAsync(item, lang, version)`. Saving them makes
+  no version; publishing any language syncs shared values and the shared layout into the other live languages
+  (`SyncSharedAsync`). `TemplateAdminService.UpdateFieldAsync` moves values when sharing changes. Field type `droplist`
+  (Source `a|b|c`). SQL columns added in `InitializeAsync` (raw SQL: escape braces as `{{}}`).
+- Datasources: `ContentService.DatasourceOptionsAsync/CreateDatasourceAsync` (CM `GET/POST /items/{id}/datasources`):
+  rendering's DatasourceTemplate (+derived) items, location first; create allows that template in the location.
+- Serialization module `templates`: true | false | ["Name", "Prefix*"] (`TemplateSelection`). Item files hold the
+  shared delta, `shared`/`unversioned` values and per-version `finalLayout`.
 - The admin's Web toggle reads the web database (published tree and fields) via `db=web` on `/tree` and `/items/{id}`.
 
 ## Status
@@ -140,6 +163,8 @@ terms (templates, standard values, master/web, Layout Service, placeholder setti
 - 2026-12-20: verified on live SQL Server (LocalDB, `Server=(localdb)\MSSQLLocalDB;Database=KeystoneDev;Trusted_Connection=True;TrustServerCertificate=True`):
   schema create, seed, initial publish, restart without reseed, edit → submit → approve → publish, and
   publish-generation picked up by two CD nodes. Full NuGet build is clean; `dotnet test` 25/25.
+- 2026-12-21: layouts verified on LocalDB: upgrade of the existing DB (7 layouts migrated, live JSON unchanged after rebuild),
+  Columns + nested Text Block via the CM API, version-only change, publish, CD and Next.js HTML; admin UI not clicked through.
 - 2026-12-21: dictionary verified end to end on LocalDB (upgrade of an existing DB, admin add/edit/publish, CD API on both nodes, Next.js texts refreshed by the webhook).
 - Not yet verified: Solr, and the Docker images themselves (Docker isn't installed on the dev PC).
   Next step: install Docker Desktop, then `docker compose up --build` (copy .env.example to .env first).

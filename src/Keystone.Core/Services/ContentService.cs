@@ -6,7 +6,10 @@ namespace Keystone.Core.Services;
 
 public sealed record TreeNode(Guid Id, string Name, Guid TemplateId, string TemplateName, bool HasChildren, WorkflowState LatestState, bool HasRules);
 public sealed record VersionInfo(int Number, WorkflowState State, string UpdatedBy, DateTime UpdatedUtc, bool Publishable = true);
-public sealed record FieldValue(string Section, string Name, string Type, string? Source, Guid DefinedOn, string DefinedOnName, string Value, bool IsStandardValue, string? StandardValue);
+public sealed record DatasourceChoice(Guid Id, string Name, string Path, bool InLocation);
+public sealed record DatasourceOptions(string? Location, bool LocationExists, string? Template, Guid? TemplateId, bool CanCreate, IReadOnlyList<DatasourceChoice> Items);
+
+public sealed record FieldValue(string Section, string Name, string Type, string? Source, Guid DefinedOn, string DefinedOnName, string Value, bool IsStandardValue, string? StandardValue, string Sharing = FieldSharing.Versioned);
 public sealed record ItemRights(bool Read, bool Write, bool Create, bool Delete);
 public sealed record NamedRef(Guid Id, string Name);
 public sealed record PublishStatus(int? LiveVersion, int? PublishableVersion, string Summary);
@@ -15,7 +18,10 @@ public sealed record ItemDetail(
     int? Version, IReadOnlyList<VersionInfo> Versions, IReadOnlyList<FieldValue> Fields, bool Workflow, WorkflowState? State,
     IReadOnlyList<WorkflowEvent> History, ItemRights Rights, string? ReadOnlyReason, IReadOnlyList<NamedRef> InsertOptions,
     LayoutDefinition? Layout, string? Route, PublishStatus Publish, bool HasRules, IReadOnlyList<string> LanguagesWithVersions,
-    IReadOnlyList<NamedRef> Breadcrumb);
+    IReadOnlyList<NamedRef> Breadcrumb,
+    // The shared layout (template + item's shared changes), and where each rendering comes from:
+    // "template", "shared" (the item's shared layout) or "version" (this version's final layout).
+    LayoutDefinition? SharedLayout = null, IReadOnlyDictionary<Guid, string>? LayoutOrigins = null, IReadOnlyDictionary<Guid, string>? SharedOrigins = null);
 
 /// <summary>Authoring operations: tree, fields, versions, workflow and layout. Every call checks item security.</summary>
 public sealed partial class ContentService(
@@ -95,15 +101,16 @@ public sealed partial class ContentService(
         {
             var std = (await templates.StandardValueAsync(any.TemplateId, f.Name, ct))?.Replace("$name", any.Name);
             var has = live != null && live.Fields.ContainsKey(f.Name);
-            fields.Add(new FieldValue(f.Section, f.Name, f.Type, f.Source, f.DefinedOn, f.DefinedOnName, has ? live!.Fields[f.Name] : std ?? "", !has, std));
+            fields.Add(new FieldValue(f.Section, f.Name, f.Type, f.Source, f.DefinedOn, f.DefinedOnName, has ? live!.Fields[f.Name] : std ?? "", !has, std, f.Sharing));
         }
         var crumbs = new List<NamedRef>();
         for (PublishedItem? at = any; at != null; at = at.ParentId is Guid pid ? (await store.GetPublishedAllLanguagesAsync(pid, ct)).FirstOrDefault() : null)
             crumbs.Insert(0, new NamedRef(at.ItemId, at.Name));
 
+        var webLayout = await templates.EffectiveLayoutAsync(any.TemplateId, (live ?? any).Layout, live?.FinalLayout, ct);
         return new ItemDetail(id, any.Name, any.Path, any.ParentId, any.TemplateId, template.Name, lang, live?.Version,
             live != null ? [new VersionInfo(live.Version, WorkflowState.None, "Published", live.PublishedUtc)] : [], fields, false, null,
-            [], new ItemRights(true, false, false, false), "The web database is read only.", [], any.Layout,
+            [], new ItemRights(true, false, false, false), "The web database is read only.", [], webLayout,
             any.Layout != null ? options.RouteFor(any.Path) : null,
             new PublishStatus(live?.Version, null, live != null ? $"Live: v{live.Version}" : "Not live in this language"), false,
             rows.Select(r => r.Language).Distinct().ToList(), crumbs);
@@ -122,13 +129,13 @@ public sealed partial class ContentService(
         if (version is not null && current is null) throw KeystoneException.NotFound($"Version {version}");
         var workflow = await templates.UsesWorkflowAsync(item.TemplateId, ct);
 
+        var values = await templates.ValuesAsync(item, lang, current, ct);
         var fields = new List<FieldValue>();
         foreach (var f in await templates.FieldsAsync(item.TemplateId, ct))
         {
             var std = (await templates.StandardValueAsync(item.TemplateId, f.Name, ct))?.Replace("$name", item.Name);
-            var has = current != null && current.Fields.ContainsKey(f.Name);
-            fields.Add(new FieldValue(f.Section, f.Name, f.Type, f.Source, f.DefinedOn, f.DefinedOnName,
-                has ? current!.Fields[f.Name] : std ?? "", !has, std));
+            var has = values.TryGetValue(f.Name, out var own);
+            fields.Add(new FieldValue(f.Section, f.Name, f.Type, f.Source, f.DefinedOn, f.DefinedOnName, has ? own! : std ?? "", !has, std, f.Sharing));
         }
 
         var rights = new ItemRights(true,
@@ -149,11 +156,24 @@ public sealed partial class ContentService(
         var history = await store.GetWorkflowEventsAsync(id, lang, ct);
         var crumbs = (await tree.SelfAndAncestorsAsync(id, ct)).Reverse().Select(i => new NamedRef(i.Id, i.Name)).ToList();
 
+        LayoutDefinition? layout = null, shared = null;
+        Dictionary<Guid, string>? origins = null, sharedOrigins = null;
+        if (item.Layout is not null)
+        {
+            var tpl = await templates.TemplateLayoutAsync(item.TemplateId, ct);
+            shared = LayoutMerge.Apply(tpl, item.Layout);
+            layout = LayoutMerge.Apply(shared, current?.FinalLayout);
+            string Key(RenderingReference r) => System.Text.Json.JsonSerializer.Serialize(r);
+            bool Same(RenderingReference r, LayoutDefinition? below) => below?.Renderings.FirstOrDefault(x => x.Uid == r.Uid) is { } x && Key(x) == Key(r);
+            sharedOrigins = shared.Renderings.DistinctBy(r => r.Uid).ToDictionary(r => r.Uid, r => Same(r, tpl) ? "template" : "shared");
+            origins = layout.Renderings.DistinctBy(r => r.Uid).ToDictionary(r => r.Uid, r => Same(r, shared) ? sharedOrigins[r.Uid] : "version");
+        }
+
         return new ItemDetail(item.Id, item.Name, item.Path, item.ParentId, item.TemplateId, template.Name, lang, current?.Number,
             versions.Select(v => new VersionInfo(v.Number, v.State, v.UpdatedBy, v.UpdatedUtc, v.Publishable)).ToList(), fields, workflow, current?.State,
-            history, rights, readOnly, insert, item.Layout, item.Layout != null ? options.RouteFor(item.Path) : null,
+            history, rights, readOnly, insert, layout, item.Layout != null ? options.RouteFor(item.Path) : null,
             await PublishStatusAsync(item, lang, versions, workflow, ct), user.IsAdmin && await access.HasRulesAsync(id, ct),
-            await store.GetLanguagesWithVersionsAsync(id, ct), crumbs);
+            await store.GetLanguagesWithVersionsAsync(id, ct), crumbs, shared, origins, sharedOrigins);
     }
 
     private async Task<PublishStatus> PublishStatusAsync(Item item, string lang, IReadOnlyList<ItemVersion> versions, bool workflow, CancellationToken ct)
@@ -165,7 +185,21 @@ public sealed partial class ContentService(
             : publishable != null && publishable.Number != live.Version ? $"Live: v{live.Version} · v{publishable.Number} ready to publish" : $"Live: v{live.Version}";
         var held = versions.Where(v => !v.Publishable && v.Number > (publishable?.Number ?? 0)).Select(v => $"v{v.Number}").ToList();
         if (held.Count > 0) summary += $" · {string.Join(", ", held)} not publishable";
+        if (live != null && await SharedChangesPendingAsync(item, lang, live, ct)) summary += " · shared changes not published";
         return new PublishStatus(live?.Version, publishable?.Number, summary);
+    }
+
+    /// <summary>True when the item's shared layout or its shared/unversioned field values differ from what is live.</summary>
+    private async Task<bool> SharedChangesPendingAsync(Item item, string lang, PublishedItem live, CancellationToken ct)
+    {
+        // Compare what the pages show (live rows from before layout inheritance hold whole layouts with other rendering ids).
+        var tpl = await templates.TemplateLayoutAsync(item.TemplateId, ct);
+        if ((item.Layout is null) != (live.Layout is null)
+            || (item.Layout != null && !LayoutMerge.SameContent(LayoutMerge.Apply(tpl, item.Layout), LayoutMerge.Apply(tpl, live.Layout)))) return true;
+        var values = await templates.ValuesAsync(item, lang, null, ct);
+        foreach (var f in (await templates.FieldsAsync(item.TemplateId, ct)).Where(f => f.Sharing != FieldSharing.Versioned))
+            if (values.GetValueOrDefault(f.Name) != live.Fields.GetValueOrDefault(f.Name)) return true;
+        return false;
     }
 
     /// <summary>
@@ -254,7 +288,11 @@ public sealed partial class ContentService(
         CreateAsync(user, parentId, templateId, name, lang, false, ct);
 
     /// <param name="anyTemplate">Skip the insert-options check (Admin tools such as the new-site wizard only).</param>
-    internal async Task<Item> CreateAsync(UserContext user, Guid parentId, Guid templateId, string name, string lang, bool anyTemplate, CancellationToken ct = default)
+    internal Task<Item> CreateAsync(UserContext user, Guid parentId, Guid templateId, string name, string lang, bool anyTemplate, CancellationToken ct = default) =>
+        CreateCoreAsync(user, parentId, templateId, name, lang, anyTemplate, null, ct);
+
+    /// <param name="allowTemplate">Also allowed here whatever the insert options say (a rendering's datasource template in its datasource location).</param>
+    private async Task<Item> CreateCoreAsync(UserContext user, Guid parentId, Guid templateId, string name, string lang, bool anyTemplate, Guid? allowTemplate, CancellationToken ct)
     {
         ValidateLanguage(lang);
         name = (name ?? "").Trim();
@@ -262,7 +300,7 @@ public sealed partial class ContentService(
         await access.DemandAsync(user, Right.Read, parentId, ct);
         await access.DemandAsync(user, Right.Create, parentId, ct);
         var parent = await RequireItemAsync(parentId, ct);
-        if (!(anyTemplate && user.IsAdmin) && !(await InsertOptionsAsync(parent, ct)).Contains(templateId))
+        if (!(anyTemplate && user.IsAdmin) && templateId != allowTemplate && !(await InsertOptionsAsync(parent, ct)).Contains(templateId))
             throw KeystoneException.Invalid("That template isn't an insert option here.");
         var siblings = await tree.ChildrenAsync(parentId, ct);
         if (siblings.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)))
@@ -273,12 +311,13 @@ public sealed partial class ContentService(
             await DictionaryService.CheckUniqueAsync(tree, options, [(name, parent.Path + "/" + name)], new HashSet<Guid>(), ct);
         }
 
+        // A page inherits its template's layout (live: later changes to the template reach it), so it starts with no changes.
         var layout = await templates.DefaultLayoutAsync(templateId, ct);
         var item = new Item
         {
             Name = name, ParentId = parentId, TemplateId = templateId, Path = parent.Path + "/" + name,
             SortOrder = siblings.Count == 0 ? 0 : siblings.Max(s => s.SortOrder) + 1,
-            Layout = layout?.Clone(newUids: true), CreatedBy = user.Name
+            Layout = layout is null ? null : LayoutDelta.Empty(), CreatedBy = user.Name
         };
         await store.SaveItemAsync(item, ct);
         var workflow = await templates.UsesWorkflowAsync(templateId, ct);
@@ -465,18 +504,33 @@ public sealed partial class ContentService(
         var workflow = await templates.UsesWorkflowAsync(item.TemplateId, ct);
         if (workflow && v.State == WorkflowState.AwaitingApproval && user.Role == Roles.Author)
             throw KeystoneException.Conflict("This version is awaiting approval and is locked for Authors.");
-        if (workflow && v.State == WorkflowState.Approved)
-        {
-            var created = new ItemVersion
-            {
-                ItemId = id, Language = lang, Number = versions.Max(x => x.Number) + 1, State = WorkflowState.Draft,
-                Fields = new Dictionary<string, string>(v.Fields, StringComparer.OrdinalIgnoreCase), UpdatedBy = user.Name
-            };
-            await store.AddWorkflowEventAsync(new WorkflowEvent { ItemId = id, Language = lang, Version = created.Number, Action = $"Created from v{v.Number}", User = user.Name }, ct);
-            v = created;
-        }
-        var isNew = v.Id == 0;
         foreach (var (k, val) in changes)
+            if (val != null && known[k].Type == FieldTypes.Droplist && val.Length > 0 && !DroplistValues(known[k].Source).Contains(val))
+                throw KeystoneException.Invalid($"{known[k].Name} must be one of: {string.Join(", ", DroplistValues(known[k].Source))}.");
+
+        // Shared and unversioned fields live on the item: changed in place, without a new version or workflow.
+        var onItem = changes.Where(c => known[c.Key].Sharing != FieldSharing.Versioned).ToList();
+        if (onItem.Count > 0)
+        {
+            foreach (var (k, val) in onItem)
+            {
+                var f = known[k];
+                var bag = f.Sharing == FieldSharing.Shared ? item.SharedFields
+                    : item.UnversionedFields.TryGetValue(lang, out var u) ? u : item.UnversionedFields[lang] = new(StringComparer.OrdinalIgnoreCase);
+                if (val is null) bag.Remove(f.Name); else bag[f.Name] = Normalize(f.Type, val);
+            }
+            if (item.UnversionedFields.TryGetValue(lang, out var empty) && empty.Count == 0) item.UnversionedFields.Remove(lang);
+            await store.SaveItemAsync(item, ct);
+            var label = string.Join(", ", onItem.Select(c => known[c.Key].Name));
+            await store.AddWorkflowEventAsync(new WorkflowEvent { ItemId = id, Language = lang, Version = versions[^1].Number,
+                Action = Trim($"Changed {label} (not versioned)"), User = user.Name }, ct);
+        }
+        var versioned = changes.Where(c => known[c.Key].Sharing == FieldSharing.Versioned).ToList();
+        if (versioned.Count == 0) return v.Number;
+
+        if (workflow && v.State == WorkflowState.Approved) v = await NewDraftAsync(user, v, versions, ct);
+        var isNew = v.Id == 0;
+        foreach (var (k, val) in versioned)
         {
             var name = known[k].Name;
             if (val is null) v.Fields.Remove(name);
@@ -489,6 +543,24 @@ public sealed partial class ContentService(
         return v.Number;
     }
 
+    private static string Trim(string s) => s.Length <= 100 ? s : s[..97] + "...";
+
+    /// <summary>The values a droplist field allows (Source "a|b|c").</summary>
+    public static IReadOnlyList<string> DroplistValues(string? source) =>
+        (source ?? "").Split(['|', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>A new Draft version copied from an approved one (fields and final layout), so the approved one stays live.</summary>
+    private async Task<ItemVersion> NewDraftAsync(UserContext user, ItemVersion from, IReadOnlyList<ItemVersion> versions, CancellationToken ct)
+    {
+        var created = new ItemVersion
+        {
+            ItemId = from.ItemId, Language = from.Language, Number = versions.Max(x => x.Number) + 1, State = WorkflowState.Draft,
+            Fields = new Dictionary<string, string>(from.Fields, StringComparer.OrdinalIgnoreCase), FinalLayout = from.FinalLayout?.Clone(), UpdatedBy = user.Name
+        };
+        await store.AddWorkflowEventAsync(new WorkflowEvent { ItemId = from.ItemId, Language = from.Language, Version = created.Number, Action = $"Created from v{from.Number}", User = user.Name }, ct);
+        return created;
+    }
+
     private static string Normalize(string type, string value) => type switch
     {
         FieldTypes.Checkbox => value is "1" or "true" or "True" ? "1" : "",
@@ -496,6 +568,7 @@ public sealed partial class ContentService(
         FieldTypes.Date => DateOnly.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var date) ? date.ToString("yyyy-MM-dd") : "",
         FieldTypes.Text => value.ReplaceLineEndings(" ").Trim(),
         FieldTypes.Droplink => Guid.TryParse(value, out var g) ? g.ToString("D") : "",
+        FieldTypes.Droplist => value.Trim(),
         // Rich text from the editor is HTML and is sanitized here; plain text (API clients, older values) is kept as is.
         FieldTypes.Rich => RichText.IsHtml(value) ? RichText.Sanitize(value) : value.ReplaceLineEndings("\n"),
         _ => value.ReplaceLineEndings("\n")
@@ -515,7 +588,8 @@ public sealed partial class ContentService(
         {
             ItemId = id, Language = lang, Number = (last?.Number ?? 0) + 1, UpdatedBy = user.Name,
             State = workflow ? WorkflowState.Draft : WorkflowState.None,
-            Fields = empty || last is null ? new(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(last.Fields, StringComparer.OrdinalIgnoreCase)
+            Fields = empty || last is null ? new(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(last.Fields, StringComparer.OrdinalIgnoreCase),
+            FinalLayout = empty ? null : last?.FinalLayout?.Clone()
         };
         await store.SaveVersionAsync(v, ct);
         if (workflow) await store.AddWorkflowEventAsync(new WorkflowEvent { ItemId = id, Language = lang, Version = v.Number, Action = "Created", User = user.Name }, ct);
@@ -547,7 +621,7 @@ public sealed partial class ContentService(
     }
 
     /// <summary>
-    /// Copies an older version's fields into the latest version. Never creates a version: in workflow the latest must be
+    /// Copies an older version's fields (and final layout) into the latest version. Never creates a version: in workflow the latest must be
     /// a Draft (approved content isn't changed in place; to put an older version live use "Publish this version").
     /// </summary>
     public async Task<int> RestoreAsync(UserContext user, Guid id, string lang, int from, CancellationToken ct = default)
@@ -564,6 +638,7 @@ public sealed partial class ContentService(
             throw KeystoneException.Conflict($"The latest version (v{last.Number}) is {last.State}, so it can't be overwritten. " +
                 $"To put v{from} live, use Publish this version.");
         last.Fields = new Dictionary<string, string>(source.Fields, StringComparer.OrdinalIgnoreCase);
+        last.FinalLayout = source.FinalLayout?.Clone();
         last.UpdatedBy = user.Name;
         last.UpdatedUtc = DateTime.UtcNow;
         await store.SaveVersionAsync(last, ct);
@@ -596,42 +671,180 @@ public sealed partial class ContentService(
         return to;
     }
 
-    // ------------------------------------------------------------------ layout
+    // ------------------------------------------------------------------ datasources
     /// <summary>
-    /// Replaces the shared layout. Placeholder settings apply to renderings that are new or moved to another
-    /// placeholder; components already in place stay even if the rules changed since.
+    /// What a rendering on a page can use as its datasource: items of the rendering's datasource template (its location first),
+    /// or, with no template set, whatever is in its location. Only items the user can see.
     /// </summary>
-    public async Task UpdateLayoutAsync(UserContext user, Guid id, LayoutDefinition layout, CancellationToken ct = default)
+    public async Task<DatasourceOptions> DatasourceOptionsAsync(UserContext user, Guid pageId, string rendering, CancellationToken ct = default)
+    {
+        await access.DemandAsync(user, Right.Read, pageId, ct);
+        var page = await RequireItemAsync(pageId, ct);
+        var def = (await layouts.RenderingsAsync(ct)).FirstOrDefault(d => string.Equals(d.Name, rendering, StringComparison.OrdinalIgnoreCase))
+            ?? throw KeystoneException.NotFound("Rendering " + rendering);
+        var location = def.LocationFor(page.Path);
+        var locItem = location is null ? null : await tree.FindByPathAsync(location, ct);
+        var template = def.DatasourceTemplate is { Length: > 0 } tn ? await templates.FindByNameAsync(tn, ct) : null;
+        var kinds = template is null ? null : await templates.SelfAndDerivedAsync(template.Id, ct);
+        bool Under(Item i) => location != null && i.Path.StartsWith(location + "/", StringComparison.OrdinalIgnoreCase);
+        var list = new List<DatasourceChoice>();
+        foreach (var i in await store.GetAllItemsAsync(ct))
+        {
+            if (kinds != null ? !kinds.Contains(i.TemplateId) : !Under(i) || i.TemplateId == FolderSetup.FolderTemplateId) continue;
+            if (!await access.IsVisibleAsync(user, i.Id, ct)) continue;
+            list.Add(new DatasourceChoice(i.Id, i.Name, i.Path, Under(i)));
+        }
+        list = list.OrderBy(c => c.InLocation ? 0 : 1).ThenBy(c => c.Path, StringComparer.OrdinalIgnoreCase).Take(500).ToList();
+        // Creating needs a template and a location; a missing relative location (./Data) is created under the page.
+        var createUnder = locItem ?? (location != null && location.StartsWith(page.Path + "/", StringComparison.OrdinalIgnoreCase) ? page : null);
+        var canCreate = template != null && createUnder != null && await access.CanAsync(user, Right.Create, createUnder.Id, ct);
+        return new DatasourceOptions(location, locItem != null, template?.Name, template?.Id, canCreate, list);
+    }
+
+    /// <summary>
+    /// Creates a datasource for a rendering in its datasource location (made under the page first if it is a missing
+    /// relative location such as ./Data). The rendering's datasource template is allowed there whatever the insert options say.
+    /// </summary>
+    public async Task<Item> CreateDatasourceAsync(UserContext user, Guid pageId, string rendering, string name, string lang, CancellationToken ct = default)
+    {
+        var page = await RequireItemAsync(pageId, ct);
+        var def = (await layouts.RenderingsAsync(ct)).FirstOrDefault(d => string.Equals(d.Name, rendering, StringComparison.OrdinalIgnoreCase))
+            ?? throw KeystoneException.NotFound("Rendering " + rendering);
+        var template = def.DatasourceTemplate is { Length: > 0 } tn ? await templates.FindByNameAsync(tn, ct) : null;
+        if (template is null) throw KeystoneException.Invalid($"{def.Name} has no datasource template, so there is nothing to create.");
+        var location = def.LocationFor(page.Path) ?? throw KeystoneException.Invalid($"{def.Name} has no datasource location. Pick an existing item instead.");
+        var parent = await tree.FindByPathAsync(location, ct);
+        if (parent is null)
+        {
+            if (!location.StartsWith(page.Path + "/", StringComparison.OrdinalIgnoreCase)) throw KeystoneException.NotFound(location);
+            parent = page;
+            foreach (var seg in location[(page.Path.Length + 1)..].Split('/', StringSplitOptions.RemoveEmptyEntries))
+                parent = await tree.FindByPathAsync(parent.Path + "/" + seg, ct)
+                    ?? await CreateAsync(user, parent.Id, FolderSetup.FolderTemplateId, seg, lang, ct);
+        }
+        return await CreateCoreAsync(user, parent.Id, template.Id, name, lang, false, template.Id, ct);
+    }
+
+    // ------------------------------------------------------------------ layout
+    /// <summary>Replaces the shared layout (every language and version). Kept for callers that predate final layouts.</summary>
+    public Task UpdateLayoutAsync(UserContext user, Guid id, LayoutDefinition layout, CancellationToken ct = default) =>
+        UpdateLayoutAsync(user, id, layout, null, null, true, ct);
+
+    /// <summary>
+    /// Saves a page's layout. <paramref name="shared"/>: the shared layout (every language and version), stored as changes over
+    /// the template's layout. Otherwise the final layout of one version (<paramref name="version"/>, or the latest, in
+    /// <paramref name="lang"/>), stored as changes over the shared layout; like a field change, editing an approved version
+    /// creates a new Draft first. Placeholder settings apply to renderings that are new or moved to another placeholder;
+    /// components already in place stay even if the rules changed since. Returns the version changed (null for shared).
+    /// </summary>
+    public async Task<int?> UpdateLayoutAsync(UserContext user, Guid id, LayoutDefinition layout, string? lang, int? version, bool shared, CancellationToken ct = default)
     {
         await access.DemandAsync(user, Right.Read, id, ct);
         await access.DemandAsync(user, Right.Write, id, ct);
         var item = await RequireItemAsync(id, ct);
         if (item.Layout is null) throw KeystoneException.Invalid("This item has no layout. Only pages have presentation details.");
-        var old = item.Layout;
-        var renderings = await layouts.RenderingsAsync(ct);
+        var tpl = await templates.TemplateLayoutAsync(item.TemplateId, ct);
+        var sharedFull = LayoutMerge.Apply(tpl, item.Layout);
+        ItemVersion? v = null;
+        IReadOnlyList<ItemVersion> versions = [];
+        var workflow = await templates.UsesWorkflowAsync(item.TemplateId, ct);
+        LayoutDefinition old = sharedFull;
+        if (!shared)
+        {
+            lang ??= options.DefaultLanguage;
+            ValidateLanguage(lang);
+            versions = await store.GetVersionsAsync(id, lang, ct);
+            v = (version is int n ? versions.FirstOrDefault(x => x.Number == n) : versions.LastOrDefault())
+                ?? throw KeystoneException.Invalid(version is null ? "This item has no version in this language. Add one first." : $"Version {version} doesn't exist.");
+            if (workflow && v.State == WorkflowState.AwaitingApproval && user.Role == Roles.Author)
+                throw KeystoneException.Conflict("This version is awaiting approval and is locked for Authors.");
+            old = LayoutMerge.Apply(sharedFull, v.FinalLayout);
+        }
+        await ValidateLayoutAsync(layout, old, ct);
 
+        if (shared)
+        {
+            item.Layout = LayoutMerge.Diff(tpl, layout);
+            await store.SaveItemAsync(item, ct);
+            await HistoryAsync(user, id, "Changed the shared layout", ct);
+            return null;
+        }
+        if (workflow && v!.State == WorkflowState.Approved) v = await NewDraftAsync(user, v, versions, ct);
+        var isNew = v!.Id == 0;
+        var delta = LayoutMerge.Diff(sharedFull, layout);
+        v.FinalLayout = delta.IsEmpty ? null : delta;
+        v.UpdatedBy = user.Name;
+        v.UpdatedUtc = DateTime.UtcNow;
+        await store.SaveVersionAsync(v, ct);
+        if (isNew) await PruneAsync(id, v.Language, workflow, ct);
+        return v.Number;
+    }
+
+    /// <summary>
+    /// Checks renderings, datasources, parameters, personalization, nested placeholders and placeholder settings.
+    /// Also fills in Uids and canonical rendering names, and normalizes parameter values by their type.
+    /// </summary>
+    /// <summary>Checks a template's layout (every rendering counts as new, so placeholder settings apply to all of them).</summary>
+    public Task ValidateTemplateLayoutAsync(LayoutDefinition layout, CancellationToken ct = default) => ValidateLayoutAsync(layout, new LayoutDefinition(), ct);
+
+    private async Task ValidateLayoutAsync(LayoutDefinition layout, LayoutDefinition old, CancellationToken ct)
+    {
+        var renderings = await layouts.RenderingsAsync(ct);
+        layout.Renderings ??= [];
         foreach (var r in layout.Renderings)
         {
             if (r.Uid == Guid.Empty) r.Uid = Guid.NewGuid();
+            r.Parameters ??= [];
+        }
+        if (layout.Renderings.Select(r => r.Uid).Distinct().Count() != layout.Renderings.Count)
+            throw KeystoneException.Invalid("Each rendering needs a unique id.");
+        // A container that was removed takes what was inside it along (children whose owner was on the page before).
+        var oldUids = old.Renderings.Select(r => r.Uid).ToHashSet();
+        for (var removed = true; removed;)
+        {
+            var present = layout.Renderings.Select(r => r.Uid).ToHashSet();
+            removed = layout.Renderings.RemoveAll(r => PlaceholderKeys.Parse(r.Placeholder).Owner is Guid o && !present.Contains(o) && oldUids.Contains(o)) > 0;
+        }
+        var byUid = layout.Renderings.ToDictionary(r => r.Uid);
+        foreach (var r in layout.Renderings)
+        {
             var def = renderings.FirstOrDefault(d => string.Equals(d.Name, r.Rendering, StringComparison.OrdinalIgnoreCase))
                 ?? throw KeystoneException.Invalid($"Unknown rendering '{r.Rendering}'.");
             r.Rendering = def.Name;
+            if (string.IsNullOrWhiteSpace(r.Placeholder)) throw KeystoneException.Invalid($"{def.Name} needs a placeholder.");
+            // A placeholder inside another component: that component must be on the page and have a placeholder of that name.
+            var (phName, owner) = PlaceholderKeys.Parse(r.Placeholder);
+            if (owner is Guid o)
+            {
+                if (!byUid.TryGetValue(o, out var parent))
+                    throw KeystoneException.Invalid($"{def.Name} is inside a component that isn't on the page any more. Remove it or move it first.");
+                var pdef = renderings.FirstOrDefault(d => string.Equals(d.Name, parent.Rendering, StringComparison.OrdinalIgnoreCase));
+                if (pdef is null || !pdef.Placeholders.Contains(phName, StringComparer.OrdinalIgnoreCase))
+                    throw KeystoneException.Invalid($"{parent.Rendering} has no placeholder called {phName}.");
+                r.Placeholder = PlaceholderKeys.Nested(pdef.Placeholders.First(x => string.Equals(x, phName, StringComparison.OrdinalIgnoreCase)), o);
+                var depth = 0;
+                for (var at = parent; PlaceholderKeys.Parse(at.Placeholder).Owner is Guid up; at = byUid[up])
+                {
+                    if (++depth > 8 || up == r.Uid || !byUid.ContainsKey(up)) throw KeystoneException.Invalid("Components can be nested at most 8 deep, and never inside themselves.");
+                }
+            }
             if (r.DataSource is Guid ds)
             {
                 var dsItem = await store.GetItemAsync(ds, ct) ?? throw KeystoneException.Invalid($"The content for {def.Name} no longer exists.");
                 if (def.DatasourceTemplate != null && !string.Equals((await templates.GetAsync(dsItem.TemplateId, ct))?.Name, def.DatasourceTemplate, StringComparison.OrdinalIgnoreCase))
                     throw KeystoneException.Invalid($"{def.Name} needs content based on the {def.DatasourceTemplate} template.");
             }
+            r.Parameters = await CheckParametersAsync(def, r.Parameters, ct);
             r.Personalization ??= [];
             await Keystone.Core.Personalization.PersonalizationValidator.ValidateAsync(r.Personalization, def.Name, def.DatasourceTemplate,
                 async id => await store.GetItemAsync(id, ct) is { } it ? (await templates.GetAsync(it.TemplateId, ct))?.Name : null, ct);
-            var before = old.Renderings.FirstOrDefault(o => o.Uid == r.Uid);
+            var before = old.Renderings.FirstOrDefault(x => x.Uid == r.Uid);
             if (before is null || !string.Equals(before.Placeholder, r.Placeholder, StringComparison.OrdinalIgnoreCase))
             {
                 var rule = await layouts.RuleForAsync(r.Placeholder, ct);
-                if (!rule.Editable) throw KeystoneException.Invalid($"The {r.Placeholder} placeholder is locked by its placeholder settings.");
+                if (!rule.Editable) throw KeystoneException.Invalid($"The {phName} placeholder is locked by its placeholder settings.");
                 if (!rule.Allowed.Contains(def.Name, StringComparer.OrdinalIgnoreCase))
-                    throw KeystoneException.Invalid($"{def.Name} isn't allowed in {r.Placeholder}. Allowed: {(rule.Allowed.Count == 0 ? "nothing" : string.Join(", ", rule.Allowed))}.");
+                    throw KeystoneException.Invalid($"{def.Name} isn't allowed in {phName}. Allowed: {(rule.Allowed.Count == 0 ? "nothing" : string.Join(", ", rule.Allowed))}.");
             }
         }
         foreach (var group in layout.Renderings.GroupBy(r => r.Placeholder, StringComparer.OrdinalIgnoreCase))
@@ -639,11 +852,27 @@ public sealed partial class ContentService(
             var rule = await layouts.RuleForAsync(group.Key, ct);
             var before = old.Renderings.Count(o => string.Equals(o.Placeholder, group.Key, StringComparison.OrdinalIgnoreCase));
             if (rule.Max > 0 && group.Count() > rule.Max && group.Count() > before)
-                throw KeystoneException.Invalid($"{group.Key} holds at most {rule.Max} component{(rule.Max == 1 ? "" : "s")}.");
+                throw KeystoneException.Invalid($"{PlaceholderKeys.Parse(group.Key).Name} holds at most {rule.Max} component{(rule.Max == 1 ? "" : "s")}.");
         }
-        if (layout.Renderings.Select(r => r.Uid).Distinct().Count() != layout.Renderings.Count)
-            throw KeystoneException.Invalid("Each rendering needs a unique id.");
-        item.Layout = layout;
-        await store.SaveItemAsync(item, ct);
+    }
+
+    /// <summary>
+    /// With a parameters template, parameters must be its fields and are normalized by type (empty values are dropped, so the
+    /// template's standard value applies). Without one, any text key/value pairs are kept.
+    /// </summary>
+    private async Task<Dictionary<string, string>> CheckParametersAsync(RenderingDefinition def, Dictionary<string, string> parameters, CancellationToken ct)
+    {
+        if (def.ParametersTemplate is null || await templates.FindByNameAsync(def.ParametersTemplate, ct) is not { } pt) return parameters;
+        var fields = (await templates.FieldsAsync(pt.Id, ct)).ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, string>();
+        foreach (var (k, val) in parameters)
+        {
+            if (!fields.TryGetValue(k, out var f)) throw KeystoneException.Invalid($"{def.Name} has no parameter called {k}. Its parameters: {string.Join(", ", fields.Keys)}.");
+            if (f.Type == FieldTypes.Droplist && !string.IsNullOrEmpty(val) && !DroplistValues(f.Source).Contains(val))
+                throw KeystoneException.Invalid($"{def.Name}: {f.Name} must be one of {string.Join(", ", DroplistValues(f.Source))}.");
+            var v = Normalize(f.Type, val ?? "");
+            if (v.Length > 0 || f.Type == FieldTypes.Checkbox) result[f.Name] = v;
+        }
+        return result;
     }
 }

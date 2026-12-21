@@ -145,7 +145,7 @@ public class StructureTests
 
         // A new page, approved now, goes live at its time; Contact comes off.
         var promo = await h.Content.CreateAsync(admin, home.Id, home.TemplateId, "Promo", "en");
-        await h.Content.UpdateLayoutAsync(admin, promo.Id, home.Layout!.Clone());
+        await h.Content.UpdateLayoutAsync(admin, promo.Id, await h.LayoutOf(home));
         await ApproveAsync(h, promo.Id);
         var at = DateTime.UtcNow.AddMinutes(30);
         await schedules.CreateAsync(admin, new NewSchedule(promo.Id, "publish", at, false, ["en"]));

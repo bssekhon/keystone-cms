@@ -24,9 +24,14 @@ export interface ComponentData {
   uid: string;
   componentName: string;
   dataSource: string;
-  params: Record<string, string>;
+  /**
+   * Rendering parameters. With a parameters template they are typed (checkbox = boolean, number = number) and every
+   * parameter is present (its standard value when the page sets none); otherwise text pairs as stored.
+   */
+  params: Record<string, string | number | boolean | null>;
   /** Datasource fields ({ value } each), or values a resolver computed (navigation items, cards, a form). */
   fields?: Record<string, unknown>;
+  /** A container's own placeholders (such as Columns' column-left and column-right), rendered with <Placeholder renderings=...>. */
   placeholders?: Record<string, ComponentData[]>;
 }
 

@@ -76,7 +76,7 @@ public class MultiSiteTests
         var parent = await h.ItemAsync(parentPath);
         var home = await h.ItemAsync("/keystone/content/Home");
         var page = await h.Content.CreateAsync(admin, parent.Id, home.TemplateId, name, "en");
-        await h.Content.UpdateLayoutAsync(admin, page.Id, home.Layout!.Clone());
+        await h.Content.UpdateLayoutAsync(admin, page.Id, await h.LayoutOf(home));
         await ApproveAsync(h, page.Id);
         return page;
     }

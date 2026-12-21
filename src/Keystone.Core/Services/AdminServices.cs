@@ -146,7 +146,7 @@ public sealed partial class UserService(IKeystoneStore store, KeystoneOptions op
 }
 
 /// <summary>Template changes (Admin only).</summary>
-public sealed partial class TemplateAdminService(TemplateService templates)
+public sealed partial class TemplateAdminService(TemplateService templates, IKeystoneStore store, ContentService content, ItemTree tree, KeystoneOptions options)
 {
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]{0,59}$")]
     private static partial Regex FieldNameRule();
@@ -218,7 +218,10 @@ public sealed partial class TemplateAdminService(TemplateService templates)
         return Task.CompletedTask;
     }
 
-    public async Task<Template> AddFieldAsync(UserContext admin, Guid templateId, string section, string name, string type, string? source, string? standardValue, CancellationToken ct = default)
+    public async Task<Template> AddFieldAsync(UserContext admin, Guid templateId, string section, string name, string type, string? source, string? standardValue, CancellationToken ct = default) =>
+        await AddFieldAsync(admin, templateId, section, name, type, source, standardValue, null, ct);
+
+    public async Task<Template> AddFieldAsync(UserContext admin, Guid templateId, string section, string name, string type, string? source, string? standardValue, string? sharing, CancellationToken ct = default)
     {
         if (!admin.IsAdmin) throw KeystoneException.Forbidden("Only Admins can change templates.");
         name = (name ?? "").Trim();
@@ -238,9 +241,103 @@ public sealed partial class TemplateAdminService(TemplateService templates)
         section = string.IsNullOrWhiteSpace(section) ? "Content" : section.Trim();
         var sec = template.Definition.Sections.FirstOrDefault(s => string.Equals(s.Name, section, StringComparison.OrdinalIgnoreCase));
         if (sec is null) template.Definition.Sections.Add(sec = new TemplateSection { Name = section });
-        sec.Fields.Add(new FieldDefinition { Name = name, Type = type, Source = string.IsNullOrWhiteSpace(source) ? null : source });
+        sec.Fields.Add(new FieldDefinition { Name = name, Type = type, Source = string.IsNullOrWhiteSpace(source) ? null : source, Sharing = FieldSharing.Normalize(sharing) is var sh && sh != FieldSharing.Versioned ? sh : null });
         if (!string.IsNullOrEmpty(standardValue)) template.Definition.StandardValues[name] = standardValue;
         await templates.SaveAsync(template, ct);
+        return template;
+    }
+
+    /// <summary>
+    /// Changes a field defined on this template: type, source, sharing and standard value (null = leave it, "" = clear it).
+    /// Standard values are read live, so items without their own value change at once (publish the template to go live).
+    /// Changing sharing moves the stored values of every item of this template and those inheriting from it:
+    /// to shared = the latest version's value in the default language (else any language); to unversioned = each
+    /// language's latest version; to versioned = copied into every version that lacks one. Version values stay as they
+    /// were, so switching back loses nothing.
+    /// </summary>
+    public async Task<Template> UpdateFieldAsync(UserContext admin, Guid templateId, string name, string type, string? source, string? sharing,
+        string? standardValue, CancellationToken ct = default)
+    {
+        if (!admin.IsAdmin) throw KeystoneException.Forbidden("Only Admins can change templates.");
+        if (!FieldTypes.All.Contains(type)) throw KeystoneException.Invalid($"Unknown field type '{type}'.");
+        var template = await templates.RequireAsync(templateId, ct);
+        var field = template.Definition.Sections.SelectMany(s => s.Fields).FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? throw KeystoneException.NotFound($"Field {name} on {template.Name} (fields of base templates are changed there)");
+        var before = FieldSharing.Normalize(field.Sharing);
+        var after = sharing is null ? before : FieldSharing.Normalize(sharing);
+        field.Type = type;
+        field.Source = string.IsNullOrWhiteSpace(source) ? null : source.Trim();
+        field.Sharing = after == FieldSharing.Versioned ? null : after;
+        if (standardValue is "") template.Definition.StandardValues.Remove(field.Name);
+        else if (standardValue is not null) template.Definition.StandardValues[field.Name] = standardValue;
+        await templates.SaveAsync(template, ct);
+        if (before != after) await MoveValuesAsync(templateId, field.Name, before, after, ct);
+        return template;
+    }
+
+    private async Task MoveValuesAsync(Guid templateId, string field, string from, string to, CancellationToken ct)
+    {
+        var affected = await templates.SelfAndDerivedAsync(templateId, ct);
+        foreach (var item in (await store.GetAllItemsAsync(ct)).Where(i => affected.Contains(i.TemplateId)))
+        {
+            var versions = await store.GetVersionsAsync(item.Id, null, ct);
+            var latest = versions.GroupBy(v => v.Language).ToDictionary(g => g.Key, g => g.MaxBy(v => v.Number)!, StringComparer.OrdinalIgnoreCase);
+            string? ValueIn(string lang) => from switch
+            {
+                FieldSharing.Shared => item.SharedFields.GetValueOrDefault(field),
+                FieldSharing.Unversioned => item.UnversionedFields.GetValueOrDefault(lang)?.GetValueOrDefault(field),
+                _ => latest.GetValueOrDefault(lang)?.Fields.GetValueOrDefault(field)
+            };
+            var langs = latest.Keys.OrderBy(l => string.Equals(l, options.DefaultLanguage, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
+            switch (to)
+            {
+                case FieldSharing.Shared:
+                    if (langs.Select(ValueIn).FirstOrDefault(v => v != null) is { } shared) item.SharedFields[field] = shared;
+                    foreach (var u in item.UnversionedFields.Values) u.Remove(field);
+                    break;
+                case FieldSharing.Unversioned:
+                    foreach (var lang in langs)
+                        if (ValueIn(lang) is { } v)
+                        {
+                            if (!item.UnversionedFields.TryGetValue(lang, out var u)) item.UnversionedFields[lang] = u = new(StringComparer.OrdinalIgnoreCase);
+                            u[field] = v;
+                        }
+                    item.SharedFields.Remove(field);
+                    break;
+                default:
+                    foreach (var v in versions)
+                        if (!v.Fields.ContainsKey(field) && ValueIn(v.Language) is { } value)
+                        {
+                            v.Fields[field] = value;
+                            await store.SaveVersionAsync(v, ct);
+                        }
+                    item.SharedFields.Remove(field);
+                    foreach (var u in item.UnversionedFields.Values) u.Remove(field);
+                    break;
+            }
+            await store.SaveItemAsync(item, ct);
+        }
+        tree.Invalidate();
+    }
+
+    /// <summary>
+    /// Sets the template's layout (its "standard values" presentation). Pages of this template and those inheriting from it
+    /// keep only their own changes, so they pick it up at once in master; "Publish template" takes it live.
+    /// Null removes it (pages then keep only what they set themselves).
+    /// </summary>
+    public async Task<Template> SetLayoutAsync(UserContext admin, Guid templateId, LayoutDefinition? layout, CancellationToken ct = default)
+    {
+        if (!admin.IsAdmin) throw KeystoneException.Forbidden("Only Admins can change templates.");
+        var template = await templates.RequireAsync(templateId, ct);
+        if (layout != null)
+        {
+            if (layout.Renderings.Any(r => r.Personalization is { Count: > 0 }))
+                throw KeystoneException.Invalid("Personalize renderings on the page, not on the template.");
+            await content.ValidateTemplateLayoutAsync(layout, ct);
+        }
+        template.Definition.DefaultLayout = layout;
+        await templates.SaveAsync(template, ct);
+        tree.Invalidate();
         return template;
     }
 }
