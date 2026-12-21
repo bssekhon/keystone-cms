@@ -10,7 +10,7 @@ using Keystone.Core.Services;
 namespace Keystone.Core.Personalization;
 
 /// <summary>
-/// One personalization rule on a rendering (like a Sitecore personalization rule): when its conditions match, the
+/// One personalization rule on a rendering: when its conditions match, the
 /// component shows other content or is hidden. Rules are tried in order; the first match wins, else the default shows.
 /// </summary>
 public class PersonalizationRule
