@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- Set KeystoneOffline=true to build without NuGet (leaves out the SQL Server store and uses the built-in test runner). -->
+    <KeystoneOffline Condition="'$(KeystoneOffline)' == ''">false</KeystoneOffline>
+  </PropertyGroup>
+</Project>

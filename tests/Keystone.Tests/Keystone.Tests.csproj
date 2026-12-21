@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Keystone.Core\Keystone.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Normal build: xUnit, run with "dotnet test". -->
+  <ItemGroup Condition="'$(KeystoneOffline)' != 'true'">
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <Compile Remove="Offline/**" />
+  </ItemGroup>
+
+  <!-- Offline build (no NuGet): a tiny xUnit-compatible shim and runner, run with "dotnet run". -->
+  <PropertyGroup Condition="'$(KeystoneOffline)' == 'true'">
+    <OutputType>Exe</OutputType>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+</Project>

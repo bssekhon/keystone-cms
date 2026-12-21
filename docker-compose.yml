@@ -1,0 +1,49 @@
+# Full stack: SQL Server, Solr, one CM and two CD replicas behind nothing (put a CDN or load balancer in front).
+# Usage: cp .env.example .env  (edit it)  &&  docker compose up --build
+services:
+  sql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SA_PASSWORD:?set SA_PASSWORD in .env}
+    ports: ["1433:1433"]
+    volumes: [sql-data:/var/opt/mssql]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      retries: 12
+
+  solr:
+    image: solr:9.7
+    command: bash -c "precreate-core keystone_master && precreate-core keystone_web && exec solr-foreground"
+    ports: ["8983:8983"]
+    volumes: [solr-data:/var/solr]
+
+  cm:
+    build: { context: ., dockerfile: deploy/Dockerfile.cm }
+    depends_on:
+      sql: { condition: service_healthy }
+      solr: { condition: service_started }
+    ports: ["5070:8080"]
+    environment: &keystone
+      ConnectionStrings__Keystone: "Server=sql,1433;Database=Keystone;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True"
+      Keystone__Store__Provider: SqlServer
+      Keystone__Search__Provider: Solr
+      Keystone__Search__Solr__BaseUrl: http://solr:8983/solr
+      Keystone__DeliveryBaseUrl: http://localhost:5080
+      Keystone__Seed__AdminPassword: ${KEYSTONE_ADMIN_PASSWORD:?set KEYSTONE_ADMIN_PASSWORD in .env}
+      Keystone__Seed__DemoPassword: ${KEYSTONE_DEMO_PASSWORD:-}
+      Keystone__DataProtection__KeysFolder: /keys
+    volumes: [cm-keys:/keys]
+
+  cd:
+    build: { context: ., dockerfile: deploy/Dockerfile.cd }
+    depends_on: [cm]
+    deploy: { replicas: 2 }
+    ports: ["5080-5081:8080"]
+    environment: *keystone
+
+volumes:
+  sql-data:
+  solr-data:
+  cm-keys:

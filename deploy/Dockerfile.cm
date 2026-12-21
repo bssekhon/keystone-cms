@@ -1,0 +1,22 @@
+# Content management (authoring) app with the React admin.
+FROM node:20-alpine AS admin
+WORKDIR /src/admin
+COPY admin/package*.json ./
+RUN npm ci
+COPY admin/ ./
+RUN npx tsc -b && npx vite build --outDir /out/wwwroot --emptyOutDir
+
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY . .
+COPY --from=admin /out/wwwroot src/Keystone.Cm/wwwroot
+RUN dotnet publish src/Keystone.Cm -c Release -o /app
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+WORKDIR /app
+COPY --from=build /app .
+RUN mkdir /keys && chown app /keys
+ENV ASPNETCORE_URLS=http://+:8080
+EXPOSE 8080
+USER app
+ENTRYPOINT ["dotnet", "Keystone.Cm.dll"]

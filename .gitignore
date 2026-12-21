@@ -1,0 +1,14 @@
+bin/
+obj/
+data/
+node_modules/
+src/Keystone.Cm/wwwroot/
+*.user
+.vs/
+.env
+.env.*
+!.env.example
+*.zip
+*.tsbuildinfo
+.next/
+TestResults/

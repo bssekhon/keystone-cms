@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Keystone.Cd</RootNamespace>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(KeystoneOffline)' == 'true'">
+    <DefineConstants>$(DefineConstants);KEYSTONE_OFFLINE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Keystone.Core\Keystone.Core.csproj" />
+    <ProjectReference Include="..\Keystone.Data.SqlServer\Keystone.Data.SqlServer.csproj" Condition="'$(KeystoneOffline)' != 'true'" />
+  </ItemGroup>
+</Project>
