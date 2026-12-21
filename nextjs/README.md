@@ -81,6 +81,23 @@ cards, a form). `page.route.fields` holds the page item's own fields.
   `/fr-ca/...` = French (Canada). The footer links to the current page in each language.
 * Set each site's **URL** (Sites page) to this app's public address: canonical links, the sitemap and `llms.txt` use it.
 
+## Dictionary
+
+Texts the starter writes itself (the Search link and page, "Sending…", the footer's language label) come from Keystone's
+dictionary (admin > Dictionary), so editors can change and translate them. In a server component:
+
+```tsx
+import { getDictionary } from '@/lib/keystone';
+import { t } from '@/lib/types';
+
+const d = await getDictionary(lang);
+t(d, 'Search.Results', '{0} results for “{1}”.', total, query);   // fallback used until the key is published
+```
+
+Components get the page's dictionary as `page.dictionary`. Client components can't fetch it themselves, so pass them the
+phrases they need as props (see `Form.tsx` → `FormClient.tsx`). The dictionary is cached with the tag
+`keystone:dictionary`, which the publish webhook clears whenever a publish includes a dictionary entry.
+
 ## Forms and analytics
 
 * Form submits pass through `/api/forms/[id]` with the visitor's IP in `X-Forwarded-For`. CD's per-visitor rate limit

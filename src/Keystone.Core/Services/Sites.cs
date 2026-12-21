@@ -31,14 +31,14 @@ public sealed record SiteInfo(string Name, Guid? DefinitionId, string HomePath, 
 
     /// <summary>
     /// The parts of the tree that belong to this site, for site access: its content (the home page, or the folder holding it),
-    /// its folders under media library, forms and aliases (named after the site), and its definition.
+    /// its folders under media library, forms, aliases and dictionary (named after the site), and its definition.
     /// </summary>
     public IReadOnlyList<string> Branches(KeystoneOptions o)
     {
         // The new-site wizard puts the home in a folder named after the site (content/Globex/Home): that folder is the site's.
         var parent = HomePath[..Math.Max(0, HomePath.LastIndexOf('/'))];
         var content = string.Equals(parent, $"{SiteService.ContentPath}/{Name}", StringComparison.OrdinalIgnoreCase) ? parent : HomePath;
-        var list = new List<string> { content, $"{o.MediaLibraryPath}/{Name}", $"{o.FormsPath}/{Name}", $"{AliasService.AliasesPath}/{Name}" };
+        var list = new List<string> { content, $"{o.MediaLibraryPath}/{Name}", $"{o.FormsPath}/{Name}", $"{AliasService.AliasesPath}/{Name}", $"{DictionaryService.DictionaryPath}/{Name}" };
         if (DefinitionId != null) list.Add($"{SiteService.SitesPath}/{Name}");
         return list;
     }
@@ -261,7 +261,7 @@ public sealed partial class SiteService(IKeystoneStore store, ItemTree tree, Tem
         var (siteLangs, siteDefault) = CheckLanguages(req.Languages, req.DefaultLanguage);
         var map = options.Sites;
         if (map.ById(name) is not null) throw KeystoneException.Conflict($"There is already a site called {name}.");
-        foreach (var path in new[] { $"{SitesPath}/{name}", $"{ContentPath}/{name}", $"{options.MediaLibraryPath}/{name}", $"{options.FormsPath}/{name}", $"{AliasService.AliasesPath}/{name}" })
+        foreach (var path in new[] { $"{SitesPath}/{name}", $"{ContentPath}/{name}", $"{options.MediaLibraryPath}/{name}", $"{options.FormsPath}/{name}", $"{AliasService.AliasesPath}/{name}", $"{DictionaryService.DictionaryPath}/{name}" })
             if (await tree.FindByPathAsync(path, ct) is not null) throw KeystoneException.Conflict($"{path} already exists. Pick another name or move that item first.");
 
         var defaultHome = await tree.FindByPathAsync(map.Default.HomePath, ct);
@@ -280,7 +280,7 @@ public sealed partial class SiteService(IKeystoneStore store, ItemTree tree, Tem
         var dataTemplate = defaultHome is null ? null : (await tree.FindByPathAsync(defaultHome.Path + "/Data", ct))?.TemplateId;
         await content.CreateAsync(user, home.Id, dataTemplate ?? FolderSetup.FolderTemplateId, "Data", lang, anyTemplate: true, ct);
 
-        foreach (var root in new[] { options.MediaLibraryPath, options.FormsPath, AliasService.AliasesPath })
+        foreach (var root in new[] { options.MediaLibraryPath, options.FormsPath, AliasService.AliasesPath, DictionaryService.DictionaryPath })
             if (await tree.FindByPathAsync(root, ct) is { } r)
             {
                 var opts = await content.InsertOptionsAsync(r, ct);

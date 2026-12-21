@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { revalidateTag } from 'next/cache';
 import { type NextRequest, NextResponse } from 'next/server';
-import { allTag, routeTag } from '@/lib/keystone';
+import { allTag, dictionaryTag, routeTag } from '@/lib/keystone';
 
 /**
  * Keystone's publish webhook. In the admin: Integrations > Webhooks > add https://<this site>/api/revalidate for
@@ -9,6 +9,7 @@ import { allTag, routeTag } from '@/lib/keystone';
  * (Keystone tracks which pages read which items, so a changed nav title refreshes every page that shows it).
  */
 interface PublishEvent {
+  items: { path: string }[];
   rebuild: boolean;
   routes: { route: string; language: string }[];
   removed: string[];
@@ -35,6 +36,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, refreshed: 'all' });
   }
   revalidateTag('keystone:site', expire);
+  if (data.items.some(i => i.path.toLowerCase().startsWith('/keystone/dictionary/'))) revalidateTag(dictionaryTag, expire);
   for (const r of data.routes) revalidateTag(routeTag(r.route, r.language), expire);
   return NextResponse.json({ ok: true, refreshed: data.routes.length });
 }

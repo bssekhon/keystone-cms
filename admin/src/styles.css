@@ -350,3 +350,19 @@ ul.pick .nm.on{background:#1f5fae;color:#fff}
 table.sites td input:not([type=checkbox]){min-width:220px}
 .langpick select{min-width:140px}
 .langpick label{white-space:nowrap}
+/* Dictionary page */
+.dict-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:12px 0}
+.dict-bar label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600}
+.dict-bar label.grow{flex:1 1 220px}
+.dict-bar select,.dict-bar input{width:auto;min-width:180px}
+.dictionary table textarea{min-width:160px;width:100%;resize:vertical;font:inherit}
+.dictionary th[scope=row]{white-space:nowrap;text-align:left;vertical-align:top;padding-top:10px}
+.dictionary td{vertical-align:top}
+.dictionary tr.changed td,.dictionary tr.changed th{background:#fff8e6}
+.dictionary .chip.ok{border-color:var(--ok);color:var(--ok)}
+.dictionary .nowrap{white-space:nowrap}
+.new-entry{background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:12px 14px;margin:0 0 16px}
+.new-entry h2{font-size:15px;margin:0 0 8px}
+.new-entry .row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.new-entry label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;flex:1 1 180px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}

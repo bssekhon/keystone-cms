@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { getSite, href, search } from '@/lib/keystone';
+import { getDictionary, getSite, href, search } from '@/lib/keystone';
+import { t } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: 'Search', robots: { index: false } };
@@ -14,7 +15,7 @@ export default async function SearchPage({ searchParams }: Props) {
   const lang = site.languages.find(l => l.toLowerCase() === sp.lang?.toLowerCase()) ?? site.defaultLanguage;
   const q = (sp.q ?? '').trim().slice(0, 200);
   const pageNo = Math.max(1, Number(sp.page) || 1);
-  const result = q ? await search(q, lang, pageNo) : null;
+  const [result, d] = await Promise.all([q ? search(q, lang, pageNo) : null, getDictionary(lang)]);
   const pages = result ? Math.ceil(result.total / 10) : 0;
   const more = (n: number) => `/search?${new URLSearchParams({ q, lang, page: String(n) })}`;
 
@@ -26,19 +27,19 @@ export default async function SearchPage({ searchParams }: Props) {
         </Link>
       </header>
       <main id="main" className="search">
-        <h1>Search</h1>
+        <h1>{t(d, 'Search.Title', 'Search')}</h1>
         <form role="search" action="/search">
           <label htmlFor="q" className="sr-only">
-            Search the site
+            {t(d, 'Search.Placeholder', 'Search the site')}
           </label>
-          <input id="q" name="q" type="search" defaultValue={q} placeholder="Search the site" autoFocus />
+          <input id="q" name="q" type="search" defaultValue={q} placeholder={t(d, 'Search.Placeholder', 'Search the site')} autoFocus />
           {lang !== site.defaultLanguage && <input type="hidden" name="lang" value={lang} />}
-          <button type="submit">Search</button>
+          <button type="submit">{t(d, 'Search.Button', 'Search')}</button>
         </form>
         {result && (
           <>
             <p aria-live="polite">
-              {result.total === 0 ? `Nothing found for “${q}”.` : `${result.total} result${result.total === 1 ? '' : 's'} for “${q}”.`}
+              {result.total === 0 ? t(d, 'Search.NoResults', 'Nothing found for “{0}”.', q) : t(d, 'Search.Results', '{0} results for “{1}”.', result.total, q)}
             </p>
             <ol className="hits">
               {result.hits

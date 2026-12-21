@@ -19,7 +19,7 @@ public sealed class SeedOptions
 
 /// <summary>Creates templates, system items, sample content, users and default security on an empty store.</summary>
 public sealed class Seeder(IKeystoneStore store, TemplateService templates, ItemTree tree, AccessService access, UserService users,
-    PublishService publisher, KeystoneOptions options, SeedOptions seed, Keystone.Core.Forms.FormsSetup forms, Keystone.Core.Analytics.MarketingSetup marketing, AliasSetup aliases, FolderSetup folders, SiteSetup sites, ILogger<Seeder> log)
+    PublishService publisher, KeystoneOptions options, SeedOptions seed, Keystone.Core.Forms.FormsSetup forms, Keystone.Core.Analytics.MarketingSetup marketing, AliasSetup aliases, FolderSetup folders, SiteSetup sites, DictionarySetup dictionary, ILogger<Seeder> log)
 {
     private sealed record T(Guid Id);
 
@@ -42,6 +42,8 @@ public sealed class Seeder(IKeystoneStore store, TemplateService templates, Item
         await store.SetSettingAsync(AliasSetup.UpgradeKey, "1", ct);
         await sites.AddAsync(ct);
         await store.SetSettingAsync(SiteSetup.UpgradeKey, "1", ct);
+        await dictionary.AddAsync(ct);
+        await store.SetSettingAsync(DictionarySetup.UpgradeKey, "1", ct);
 
         var job = new PublishJob { RootItemId = items["keystone"].Id, Deep = true, Related = false, Languages = options.Languages.ToList(), RequestedBy = "Seeder" };
         await publisher.RunAsync(job, ct);

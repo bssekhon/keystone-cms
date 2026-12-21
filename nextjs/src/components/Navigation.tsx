@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { href } from '@/lib/keystone';
-import type { ComponentProps } from '@/lib/types';
+import { t, type ComponentProps } from '@/lib/types';
 
 interface NavItem {
   title: string;
@@ -25,7 +25,7 @@ export function Navigation({ rendering, page }: ComponentProps) {
           </Link>
         ))}
         <Link href={page.lang === page.site.defaultLanguage ? '/search' : `/search?lang=${page.lang}`} className="search-link">
-          Search
+          {t(page.dictionary, 'Nav.Search', 'Search')}
         </Link>
       </nav>
     </header>

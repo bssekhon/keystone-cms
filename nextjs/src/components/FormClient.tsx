@@ -8,7 +8,7 @@ import type { FormData as KeystoneForm, FormFieldDef, FormSubmitResponse } from 
  * webhook, redirect); this component only collects the values and shows the answer. Submits go to this app's
  * /api/forms/[id], which passes them on to the CD with the visitor's address (for its rate limit and goals).
  */
-export function FormClient({ form, lang, routePath }: { form: KeystoneForm; lang: string; routePath: string }) {
+export function FormClient({ form, lang, routePath, sendingText }: { form: KeystoneForm; lang: string; routePath: string; sendingText: string }) {
   const [state, setState] = useState<{ busy: boolean; done?: string; error?: string; errors: Record<string, string> }>({ busy: false, errors: {} });
   const ref = useRef<HTMLFormElement>(null);
   // After a failed submit, take keyboard and screen reader users to the first field to fix.
@@ -69,7 +69,7 @@ export function FormClient({ form, lang, routePath }: { form: KeystoneForm; lang
           </label>
         </div>
         <button type="submit" disabled={state.busy}>
-          {state.busy ? 'Sending…' : form.submitText}
+          {state.busy ? sendingText : form.submitText}
         </button>
       </form>
     </section>

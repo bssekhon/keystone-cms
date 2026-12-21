@@ -265,6 +265,22 @@ app.MapGet("/-/analytics.js", (HttpContext http) =>
     return Results.Text(SiteRenderer.TrackingScript, "text/javascript; charset=utf-8");
 });
 
+// ---- Dictionary: translatable phrases for front ends (key → phrase), with fallback to the site's and global default language.
+app.MapGet("/api/dictionary", async ([FromQuery(Name = "lang")] string? requestedLang, string? site, DeliveryCache cache, HttpContext http, CancellationToken ct) =>
+{
+    var s = site is null ? SiteFor(http) : opts.Sites.ById(site);
+    if (s is null) return Results.Problem(detail: $"There is no site called {site}.", statusCode: 404);
+    var lang = Language(s, requestedLang);
+    var etag = $"\"dict-{cache.Generation}-{s.Id}-{lang}\"";
+    http.Response.Headers.CacheControl = cacheControl;
+    http.Response.Headers.ETag = etag;
+    http.Response.Headers["Surrogate-Key"] = SurrogateKeys.Dictionary;
+    http.Response.Headers.AccessControlAllowOrigin = "*";
+    if (http.Request.Headers.IfNoneMatch == etag) return Results.StatusCode(304);
+    var d = await cache.DictionaryAsync(s, lang, ct);
+    return Results.Ok(new { language = d.Language, site = d.Site, phrases = d.Phrases });
+});
+
 // ---- Site details for headless front ends: which language prefixes exist and which one URLs without a prefix use.
 app.MapGet("/api/site", (string? site, HttpContext http) =>
 {

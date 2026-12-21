@@ -46,6 +46,8 @@ public static class SurrogateKeys
 {
     public static string Route(string language, string route) => $"route:{language}:{route}";
     public static string Item(Guid id) => $"item:{id:N}";
+    /// <summary>Every /api/dictionary response; purged when a publish touches the dictionary.</summary>
+    public const string Dictionary = "keystone-dictionary";
 }
 
 /// <summary>
@@ -159,7 +161,9 @@ public sealed class PublishService(
             {
                 await BumpGenerationAsync(ct);
                 await IndexAsync(publishedNow.Concat(restructured.Where(r => !publishedNow.Any(p => p.ItemId == r.ItemId && p.Language == r.Language))), removed, ct);
-                await cdn.PurgeAsync(routes.Select(r => SurrogateKeys.Route(r.Language, r.Route)).Concat(changed.Select(SurrogateKeys.Item)).ToList(), ct);
+                var touchesDictionary = removed.Count > 0 || publishedNow.Concat(restructured).Any(p => p.Path.StartsWith(DictionaryService.DictionaryPath + "/", StringComparison.OrdinalIgnoreCase));
+                await cdn.PurgeAsync(routes.Select(r => SurrogateKeys.Route(r.Language, r.Route)).Concat(changed.Select(SurrogateKeys.Item))
+                    .Concat(touchesDictionary ? [SurrogateKeys.Dictionary] : []).ToList(), ct);
                 await NotifyAsync(job.Id, job.RequestedBy, false, job.Languages,
                     publishedNow.Select(p => new Keystone.Core.Integrations.PublishedItemRef(p.ItemId, p.Name, p.Path, p.Language, p.Version, "published")).ToList(),
                     routes, removed.ToList(), ct);
@@ -219,7 +223,7 @@ public sealed class PublishService(
         var routes = await RebuildAsync(changed, ct);
         await BumpGenerationAsync(ct);
         await IndexAsync([], removed, ct);
-        await cdn.PurgeAsync(routes.Select(r => SurrogateKeys.Route(r.Language, r.Route)).Concat(changed.Select(SurrogateKeys.Item)).ToList(), ct);
+        await cdn.PurgeAsync(routes.Select(r => SurrogateKeys.Route(r.Language, r.Route)).Concat(changed.Select(SurrogateKeys.Item)).Append(SurrogateKeys.Dictionary).ToList(), ct);
         await NotifyAsync(Guid.NewGuid(), user.Name, false, options.Languages, [], routes, removed.ToList(), ct);
         log.LogInformation("{User} unpublished {Path} ({Count} items)", user.UserName, item.Path, removed.Count);
         return removed.Count;

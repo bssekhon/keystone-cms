@@ -145,6 +145,11 @@ export const api = {
   createSite: (s: { name: string; hosts: string[]; url: string; languages?: string[]; defaultLanguage?: string }) => request<SiteView>('POST', '/sites', s),
   updateSite: (id: string, s: { hosts: string[]; url: string; languages?: string[]; defaultLanguage?: string }) => request<SiteView>('PUT', `/sites/${id}`, s),
   publishSite: (id: string) => request<{ jobs: string[] }>('POST', `/sites/${id}/publish`),
+  dictionary: (site?: string) => request<DictionaryData>('GET', '/dictionary' + q({ site })),
+  createDictionaryEntry: (site: string, key: string, phrases: Record<string, string>) =>
+    request<DictionaryEntry>('POST', '/dictionary', { site, key, phrases }),
+  updateDictionaryEntry: (id: string, phrases: Record<string, string>) => request<DictionaryEntry>('PUT', `/dictionary/${id}`, { phrases }),
+  publishDictionary: (site: string) => request<{ jobs: string[] }>('POST', '/dictionary/publish', { site }),
   createUser: (u: { userName: string; fullName: string; email: string; role: Role; password: string }) => request<UserView>('POST', '/users', u),
   updateUser: (id: string, u: Partial<{ fullName: string; email: string; role: Role; enabled: boolean; password: string; sites: string[] }>) =>
     request<UserView>('PUT', `/users/${id}`, u),
@@ -200,3 +205,10 @@ export const WF: Record<WorkflowState, string> = { None: '', Draft: 'Draft', Awa
 export const LANG_NAMES: Record<string, string> = { en: 'English', 'fr-CA': 'French (Canada)' };
 export const langName = (l: string) => LANG_NAMES[l] ?? l;
 export const fmtDate = (s: string) => new Date(s).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/** A dictionary entry: the key is the item's name, with a phrase per language (latest version in master). */
+export interface DictionaryEntry { id: string; key: string; folder: string; phrases: Record<string, string>; live: boolean }
+export interface DictionaryData {
+  site: string; rootId: string | null; languages: string[]; entries: DictionaryEntry[];
+  sites: { id: string; name: string; isDefault: boolean }[];
+}

@@ -2,7 +2,7 @@
 // Server-only: it reads secrets (the personalization context key) from the environment.
 import 'server-only';
 import { headers } from 'next/headers';
-import type { LayoutResponse, SearchResult, SiteDetails } from './types';
+import type { Dictionary, LayoutResponse, SearchResult, SiteDetails } from './types';
 
 export const cdUrl = (process.env.KEYSTONE_CD_URL ?? 'http://localhost:5080').replace(/\/$/, '');
 export const publicCdUrl = (process.env.KEYSTONE_PUBLIC_CD_URL ?? cdUrl).replace(/\/$/, '');
@@ -108,6 +108,27 @@ async function fetchForVisitor(base: string, routing: Record<string, string>, pa
     if (page.url) visitor['X-Visitor-Url'] = page.url;
   }
   return fetch(u, { headers: visitor, cache: 'no-store' });
+}
+
+/** Tag of every dictionary response; the publish webhook clears it when a publish touches /keystone/dictionary. */
+export const dictionaryTag = 'keystone:dictionary';
+
+/**
+ * The site's dictionary in one language: key → phrase (Keystone falls back to the site's default language, then the
+ * global default). Empty when the CD can't be reached, so pages still render with their built-in texts.
+ */
+export async function getDictionary(lang: string): Promise<Dictionary> {
+  const r = await siteRouting();
+  try {
+    const res = await fetch(url('/api/dictionary', { ...r.query, lang }), {
+      headers: { ...r.headers, 'User-Agent': serverAgent },
+      next: { revalidate, tags: [allTag, dictionaryTag] },
+    });
+    if (!res.ok) return {};
+    return ((await res.json()) as { phrases: Dictionary }).phrases ?? {};
+  } catch {
+    return {};
+  }
 }
 
 /** Full-text search over the site's published pages. */

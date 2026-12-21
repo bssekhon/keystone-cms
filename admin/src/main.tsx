@@ -10,10 +10,11 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { IntegrationsView } from './components/IntegrationsView';
 import { SitesView } from './components/SitesView';
 import { SchedulesView } from './components/Structure';
+import { DictionaryView } from './components/DictionaryView';
 import { PublishDialog } from './components/Dialogs';
 import './styles.css';
 
-type View = { kind: 'item'; id: string | null } | { kind: 'users' } | { kind: 'templates' } | { kind: 'sites' } | { kind: 'publishing' } | { kind: 'integrations' } | { kind: 'analytics'; section: import('./components/AnalyticsView').Section };
+type View = { kind: 'item'; id: string | null } | { kind: 'users' } | { kind: 'templates' } | { kind: 'sites' } | { kind: 'publishing' } | { kind: 'dictionary' } | { kind: 'integrations' } | { kind: 'analytics'; section: import('./components/AnalyticsView').Section };
 
 const parseHash = (): View => {
   const h = location.hash.replace(/^#/, '');
@@ -21,6 +22,7 @@ const parseHash = (): View => {
   if (h === 'templates') return { kind: 'templates' };
   if (h === 'sites') return { kind: 'sites' };
   if (h === 'publishing') return { kind: 'publishing' };
+  if (h === 'dictionary') return { kind: 'dictionary' };
   if (h === 'integrations') return { kind: 'integrations' };
   if (h === 'analytics') return { kind: 'analytics', section: 'overview' };
   if (/^analytics\/(pages|goals|campaigns|personalization)$/.test(h)) return { kind: 'analytics', section: h.slice(10) as 'pages' | 'goals' | 'campaigns' | 'personalization' };
@@ -127,6 +129,7 @@ function Shell() {
               {([['overview', 'Overview', 'analytics'], ['pages', 'All pages', 'analytics/pages'], ['goals', 'Goals', 'analytics/goals'], ['campaigns', 'Campaigns', 'analytics/campaigns'], ['personalization', 'Personalization', 'analytics/personalization']] as const)
                 .map(([k, l, h]) => <a key={k} href={'#' + h} aria-current={view.section === k ? 'page' : undefined}>{l}</a>)}
             </div>}
+            <a href="#dictionary" aria-current={view.kind === 'dictionary' ? 'page' : undefined}><span className="ic" aria-hidden="true">Aa</span>Dictionary</a>
             {me.role !== 'Author' && <a href="#publishing" aria-current={view.kind === 'publishing' ? 'page' : undefined}><span className="ic" aria-hidden="true">⏱</span>Scheduled publishing</a>}
             {me.role === 'Admin' && <a href="#sites" aria-current={view.kind === 'sites' ? 'page' : undefined}><span className="ic" aria-hidden="true">◎</span>Sites</a>}
             {me.role === 'Admin' && <a href="#templates" aria-current={view.kind === 'templates' ? 'page' : undefined}><span className="ic" aria-hidden="true">▤</span>Templates</a>}
@@ -136,7 +139,7 @@ function Shell() {
           <Tree selected={itemId} />
         </aside>
         <main>
-          {view.kind === 'users' ? <UsersView /> : view.kind === 'templates' ? <TemplatesView /> : view.kind === 'sites' ? <SitesView /> : view.kind === 'publishing' ? <SchedulesView /> : view.kind === 'integrations' ? <IntegrationsView /> : view.kind === 'analytics' ? <AnalyticsView section={view.section} /> :
+          {view.kind === 'users' ? <UsersView /> : view.kind === 'templates' ? <TemplatesView /> : view.kind === 'sites' ? <SitesView /> : view.kind === 'publishing' ? <SchedulesView /> : view.kind === 'dictionary' ? <DictionaryView /> : view.kind === 'integrations' ? <IntegrationsView /> : view.kind === 'analytics' ? <AnalyticsView section={view.section} /> :
             itemId ? <ItemView key={itemId} id={itemId} /> : <div className="panel"><h1>Welcome, {me.name}</h1><p>Pick an item in the content tree to start editing.</p></div>}
         </main>
       </div>

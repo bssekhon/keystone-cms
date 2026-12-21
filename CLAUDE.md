@@ -20,7 +20,7 @@ terms (templates, standard values, master/web, Layout Service, placeholder setti
 - `nextjs` – Next.js 16 + React 19 starter (App Router): catch-all page → CD `/api/layout/render`, components in
   `src/components/registry.ts`, forms proxied via `/api/forms/[id]`, publish webhook → `revalidateTag` at `/api/revalidate`,
   `proxy.ts` passes the path to the root layout for `<html lang>`. Port 3000. CD `GET /api/site` gives a site's languages.
-- `tests/Keystone.Tests` – xUnit, 90 tests. `build-offline.sh` runs them without NuGet via a shim.
+- `tests/Keystone.Tests` – xUnit, 93 tests. `build-offline.sh` runs them without NuGet via a shim.
 - `docker-compose.yml` – SQL Server + Solr + CM + 2 CD replicas.
 - `run-local.ps1` – no-Docker run on Windows: builds, starts CM + CD windows (LocalDB or file store, memory search); `-Stop` ends them.
 
@@ -125,6 +125,12 @@ terms (templates, standard values, master/web, Layout Service, placeholder setti
   `SiteSetup.EnsureAsync` to existing DBs). `SiteInfo.LanguagesIn(o)` / `DefaultLanguageIn(o)`; CD `Language(site, ..)` and
   `SplitLanguage(site, ..)`, `SiteRenderer.Url` uses the request's site. Site definitions and site folders are created in
   the global default language; the new Home in the site's. Analytics reports take `site` (`OnSite` filters route keys).
+- Dictionary (`Services/Dictionary.cs`): entries under `/keystone/dictionary` (DictionarySetup, `upgrade:dictionary`, seeder
+  too), template "Dictionary Entry" (key = item name, `Phrase` per language) and "Dictionary Folder". A top-level folder named
+  after a site = that site's dictionary (`ScopeOf`; a top-level *entry* is always global). Keys unique per scope, ignoring
+  case (checked in `ContentService` create/rename/move). `LoadAsync`: per language [lang, site default, global default], site
+  before global. CD `GET /api/dictionary` (cached per generation; surrogate key `keystone-dictionary`); CM `/dictionary`
+  (GET/POST/PUT, `POST /dictionary/publish`); admin `DictionaryView.tsx`; Next.js `getDictionary` + `t()`.
 - The admin's Web toggle reads the web database (published tree and fields) via `db=web` on `/tree` and `/items/{id}`.
 
 ## Status
@@ -134,6 +140,7 @@ terms (templates, standard values, master/web, Layout Service, placeholder setti
 - 2026-12-20: verified on live SQL Server (LocalDB, `Server=(localdb)\MSSQLLocalDB;Database=KeystoneDev;Trusted_Connection=True;TrustServerCertificate=True`):
   schema create, seed, initial publish, restart without reseed, edit → submit → approve → publish, and
   publish-generation picked up by two CD nodes. Full NuGet build is clean; `dotnet test` 25/25.
+- 2026-12-21: dictionary verified end to end on LocalDB (upgrade of an existing DB, admin add/edit/publish, CD API on both nodes, Next.js texts refreshed by the webhook).
 - Not yet verified: Solr, and the Docker images themselves (Docker isn't installed on the dev PC).
   Next step: install Docker Desktop, then `docker compose up --build` (copy .env.example to .env first).
 - Known log noise: Data Protection warns keys are stored unencrypted (fine for dev; use a cert or Key Vault in prod).

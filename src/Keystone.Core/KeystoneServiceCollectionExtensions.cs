@@ -56,11 +56,13 @@ public static class KeystoneServiceCollectionExtensions
         services.AddSingleton<Keystone.Core.Analytics.MarketingSetup>();
         services.AddSingleton<AliasSetup>();
         services.AddSingleton<FolderSetup>();
+        services.AddSingleton<DictionarySetup>();
         services.AddSingleton<SiteSetup>();
         services.AddSingleton<SiteService>();
         services.AddSingleton<StructureService>();
         services.AddSingleton<Keystone.Core.Publishing.ScheduleService>();
         services.AddSingleton<AliasService>();
+        services.AddSingleton<DictionaryService>();
         services.AddSingleton(config.GetSection("Keystone:Personalization").Get<Keystone.Core.Personalization.PersonalizationOptions>() ?? new Keystone.Core.Personalization.PersonalizationOptions());
         services.AddSingleton<Keystone.Core.Personalization.PersonalizationCompiler>();
         services.AddSingleton<Keystone.Core.Personalization.PersonalizationEngine>();

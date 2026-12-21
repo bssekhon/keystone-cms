@@ -27,7 +27,7 @@ public sealed partial class ContentService(
 
     private IEnumerable<string> ProtectedPaths() =>
         ["/keystone", "/keystone/content", "/keystone/layout", "/keystone/templates", options.MediaLibraryPath,
-         options.SiteRoot, options.RenderingsPath, options.PlaceholderSettingsPath];
+         options.SiteRoot, options.RenderingsPath, options.PlaceholderSettingsPath, DictionaryService.DictionaryPath];
 
     private void ValidateLanguage(string lang)
     {
@@ -267,6 +267,11 @@ public sealed partial class ContentService(
         var siblings = await tree.ChildrenAsync(parentId, ct);
         if (siblings.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)))
             throw KeystoneException.Conflict("An item with that name already exists here.");
+        if (templateId == DictionaryService.EntryTemplateId)
+        {
+            DictionaryService.CheckKey(name);
+            await DictionaryService.CheckUniqueAsync(tree, options, [(name, parent.Path + "/" + name)], new HashSet<Guid>(), ct);
+        }
 
         var layout = await templates.DefaultLayoutAsync(templateId, ct);
         var item = new Item
@@ -328,10 +333,22 @@ public sealed partial class ContentService(
         if (siblings.Any(s => s.Id != id && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)))
             throw KeystoneException.Conflict("An item with that name already exists here.");
         var parent = await RequireItemAsync(item.ParentId.Value, ct);
+        await CheckDictionaryAsync(item, parent.Path + "/" + name, name, ct);
         var old = item.Name;
         await RepathAsync(item, parent.Path + "/" + name, ct, i => i.Name = name);
         await HistoryAsync(user, id, $"Renamed from {old} to {name}", ct);
         return (await store.GetItemAsync(id, ct))!;
+    }
+
+    /// <summary>Dictionary keys stay valid and unique per dictionary when entries (or folders of them) are renamed or moved.</summary>
+    private async Task CheckDictionaryAsync(Item item, string newPath, string newName, CancellationToken ct)
+    {
+        if (DictionaryService.ScopeOf(newPath, options) is null) return;
+        var branch = (await tree.SelfAndDescendantsAsync(item.Id, ct)).Where(i => i.TemplateId == DictionaryService.EntryTemplateId).ToList();
+        if (branch.Count == 0) return;
+        if (item.TemplateId == DictionaryService.EntryTemplateId) DictionaryService.CheckKey(newName);
+        var moved = branch.Select(i => (Key: i.Id == item.Id ? newName : i.Name, Path: newPath + i.Path[item.Path.Length..])).ToList();
+        await DictionaryService.CheckUniqueAsync(tree, options, moved, branch.Select(i => i.Id).ToHashSet(), ct);
     }
 
     /// <summary>
@@ -359,6 +376,7 @@ public sealed partial class ContentService(
         var siblings = await tree.ChildrenAsync(target.Id, ct);
         if (siblings.Any(s => string.Equals(s.Name, item.Name, StringComparison.OrdinalIgnoreCase)))
             throw KeystoneException.Conflict($"{target.Name} already has an item called {item.Name}. Rename one of them first.");
+        await CheckDictionaryAsync(item, target.Path + "/" + item.Name, item.Name, ct);
         var from = (await store.GetItemAsync(item.ParentId!.Value, ct))?.Path ?? "";
         await RepathAsync(item, target.Path + "/" + item.Name, ct, i =>
         {

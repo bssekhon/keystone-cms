@@ -36,7 +36,7 @@ an Experience Editor page builder, placeholder settings, and Solr search.
 | `src/Keystone.Cli` | `keystone ser pull/push/diff`: content serialization between environments. |
 | `admin` | React + TypeScript admin (Vite). Builds into `src/Keystone.Cm/wwwroot`. |
 | `nextjs` | Next.js 16 + React starter front end that renders pages from the Layout Service; see [nextjs/README.md](nextjs/README.md). |
-| `tests/Keystone.Tests` | 90 tests covering security inheritance, workflow, placeholder rules, publishing and dependency rebuilds, users, the Solr client, serialization, the web-database view, forms, analytics, personalization, the AI integrations (keys, MCP, Markdown/JSON-LD, webhooks, semantic search), aliases, folders, multi-site, trusted proxies, move/rename/sort and scheduled publishing. |
+| `tests/Keystone.Tests` | 93 tests covering security inheritance, workflow, placeholder rules, publishing and dependency rebuilds, users, the Solr client, serialization, the web-database view, forms, analytics, personalization, the AI integrations (keys, MCP, Markdown/JSON-LD, webhooks, semantic search), aliases, folders, multi-site, trusted proxies, move/rename/sort, scheduled publishing and the dictionary. |
 
 ## Run it locally (no Docker)
 
@@ -275,6 +275,27 @@ siblings. Changes happen in master at once and go live when published:
 * CM checks every 30 seconds and runs each schedule with its creator's rights at that time (a disabled account's schedules are
   skipped). A scheduled publish still follows workflow: approve the version before its time. Schedules are stored in the
   `publish-schedules` setting; with several CM nodes, set `Keystone:Schedules:Enabled=false` on all but one.
+
+## Dictionary
+
+Translatable phrases that front ends look up by key: button texts, labels, messages (`Nav.Search` → "Search" / "Recherche").
+Open **Dictionary** in the admin sidebar to add entries, edit each language's phrase in a table, rename, delete and publish.
+
+* Each entry is an item under `/keystone/dictionary`: the **key is the item name** (letters, digits, dots, dashes and
+  underscores; no spaces) and the **Phrase** field holds the text in each language version. Versions, history, security,
+  serialization and publishing work as for any item; folders (Insert → Dictionary Folder) only group entries.
+* Keys are unique within a dictionary, ignoring case. This is checked on create, rename and move, from the Dictionary page
+  and the content tree alike.
+* **Per-site phrases:** pick a site at the top of the Dictionary page. Its entries live in `/keystone/dictionary/<site name>`
+  and override global entries with the same key on that site only.
+* **Fallback:** a missing phrase falls back to the site's default language, then the global default language. Within one
+  language a site entry beats a global one, so a site's English never hides the global French.
+* `GET /api/dictionary?lang=fr-CA&site=globex` on CD returns the published phrases as `{ language, site, phrases: { key: text } }`.
+  It is cached per publish generation (ETag), carries the `keystone-dictionary` surrogate key for CDN purges, and allows any origin.
+* **Publish dictionary** (Approver and Admin) publishes the chosen dictionary with its entries; deleted entries leave the
+  live site at the next publish. Publish webhooks list the item paths, so front ends can refresh only their dictionary.
+* New databases get eight starter entries used by the Next.js starter (search, form and footer texts, English and French).
+  Existing databases get them once on the next CM start (setting `upgrade:dictionary`).
 
 ## Folders
 
@@ -543,6 +564,7 @@ serialized like any item; no publishing needed, because reports run on CM and re
 
 * `GET /api/layout/render?item=/about&lang=en` – Layout Service JSON (Sitecore field shapes).
 * `GET /api/site` (or `?site=globex`) – the site's ID, name, URL, languages and default language, for headless front ends.
+* `GET /api/dictionary?lang=en&site=globex` – the site's published dictionary phrases by key; see [Dictionary](#dictionary).
 * `GET /api/search?q=launch&lang=en&template=Article&path=/keystone/content/Home/News&page=1&pageSize=10&sort=updated`
 * `GET /-/media/{id}` – published media only.
 * `POST /api/forms/{formId}/submit` – form submissions (HTML form post or JSON); see [Forms](#forms).

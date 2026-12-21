@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound, permanentRedirect } from 'next/navigation';
 import { cache } from 'react';
 import { Page } from '@/components/Page';
-import { getLayout, getSite, href, splitLanguage } from '@/lib/keystone';
+import { getDictionary, getLayout, getSite, href, splitLanguage } from '@/lib/keystone';
 
 type Props = { params: Promise<{ path?: string[] }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -43,5 +43,5 @@ export default async function CatchAll({ params, searchParams }: Props) {
   const { site, lang, route, result } = await load(path, query);
   if (result.kind === 'not-found') notFound();
   if (result.kind === 'redirect') permanentRedirect(href(site, lang, result.route) + (query ? `?${query}` : ''));
-  return <Page layout={result.layout} site={site} lang={lang} route={result.canonicalRoute ?? route} />;
+  return <Page layout={result.layout} site={site} lang={lang} route={result.canonicalRoute ?? route} dictionary={await getDictionary(lang)} />;
 }

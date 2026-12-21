@@ -42,6 +42,16 @@ public sealed class DeliveryCache(IKeystoneStore store, IMemoryCache cache, Temp
         return list;
     }
 
+    /// <summary>A site's published dictionary in one language (with fallback), loaded once per publish generation.</summary>
+    public async Task<DictionaryPhrases> DictionaryAsync(SiteInfo site, string language, CancellationToken ct)
+    {
+        var key = $"dictionary|{Generation}|{site.Id}|{language}";
+        if (cache.TryGetValue(key, out DictionaryPhrases? hit)) return hit!;
+        var phrases = await DictionaryService.LoadAsync(new WebContentSource(store, templates), options, site, language, ct);
+        cache.Set(key, phrases, new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = TimeSpan.FromMinutes(30) });
+        return phrases;
+    }
+
     /// <summary>
     /// The page for a URL on a site: its own route, or else the page an alias of that site (or an alias's parent path) points at.
     /// </summary>

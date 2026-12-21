@@ -34,6 +34,8 @@ public sealed record PublishableRequest(string Language, bool Publishable);
 public sealed record LanguageRequest(string Language);
 public sealed record WorkflowRequest(string Language, int Version, string Action);
 public sealed record RenameRequest(string Name, bool KeepUrls = true);
+public sealed record DictionaryEntryRequest(string? Site, string? Key, Dictionary<string, string?> Phrases);
+public sealed record DictionaryPublishRequest(string? Site);
 public sealed record MoveRequest(Guid ParentId, int? Index, bool KeepUrls = true);
 public sealed record SortRequest(IReadOnlyList<Guid> Order);
 public sealed record ScheduleRequest(Guid ItemId, string Action, DateTime RunAtUtc, bool Deep, IReadOnlyList<string>? Languages);
@@ -162,6 +164,45 @@ public static class CmEndpoints
             foreach (var b in site.Branches(o).Where(b => !b.StartsWith(SiteService.SitesPath + "/", StringComparison.OrdinalIgnoreCase)))
                 if (await tree.FindByPathAsync(b, ct) is { } item) jobs.Add((await publisher.EnqueueAsync(user, item.Id, true, false, o.Languages, ct)).Id);
             jobs.Add((await publisher.EnqueueAsync(user, id, false, false, o.Languages, ct)).Id);
+            return Results.Ok(new { jobs });
+        });
+
+        // ---------------------------------------------------------------- dictionary (items under /keystone/dictionary)
+        // Rename (= change the key), move and delete use the item endpoints; the key rules are checked there too.
+        cm.MapGet("/dictionary", async (string? site, ClaimsPrincipal p, DictionaryService dictionary, KeystoneOptions o, CancellationToken ct) =>
+        {
+            var view = await dictionary.ListAsync(p.Ctx(), site, ct);
+            return new { view.Site, view.RootId, view.Languages, view.Entries, sites = o.Sites.Sites.Select(s => new { s.Id, s.Name, s.IsDefault }) };
+        });
+        cm.MapPost("/dictionary", async (DictionaryEntryRequest req, ClaimsPrincipal p, DictionaryService dictionary, MasterIndexQueue index, CancellationToken ct) =>
+        {
+            var e = await dictionary.CreateAsync(p.Ctx(), req.Site, req.Key ?? "", req.Phrases ?? [], ct);
+            index.Enqueue(e.Id);
+            return Results.Created($"/api/cm/items/{e.Id}", e);
+        });
+        cm.MapPut("/dictionary/{id:guid}", async (Guid id, DictionaryEntryRequest req, ClaimsPrincipal p, DictionaryService dictionary, MasterIndexQueue index, CancellationToken ct) =>
+        {
+            var e = await dictionary.UpdateAsync(p.Ctx(), id, req.Phrases ?? [], ct);
+            index.Enqueue(e.Id);
+            return e;
+        });
+        // Publishes one dictionary: a site's folder, or the global entries (every top-level child that isn't a site's folder).
+        cm.MapPost("/dictionary/publish", async (DictionaryPublishRequest req, ClaimsPrincipal p, PublishService publisher, ItemTree tree, KeystoneOptions o, CancellationToken ct) =>
+        {
+            var user = p.Ctx();
+            if (user.Role == Roles.Author) throw KeystoneException.Forbidden("Approvers and Admins publish.");
+            var jobs = new List<Guid>();
+            if (req.Site is { Length: > 0 } siteId)
+            {
+                var site = o.Sites.ById(siteId) ?? throw KeystoneException.NotFound($"Site {siteId}");
+                var folder = await tree.FindByPathAsync($"{DictionaryService.DictionaryPath}/{site.Name}", ct) ?? throw KeystoneException.NotFound("That site has no dictionary yet.");
+                jobs.Add((await publisher.EnqueueAsync(user, folder.Id, true, false, o.Languages, ct)).Id);
+                return Results.Ok(new { jobs });
+            }
+            jobs.Add((await publisher.EnqueueAsync(user, DictionaryService.RootId, false, false, o.Languages, ct)).Id);
+            foreach (var c in await tree.ChildrenAsync(DictionaryService.RootId, ct))
+                if (DictionaryService.ScopeOf(c.Path, o, isEntry: c.TemplateId == DictionaryService.EntryTemplateId) == "")
+                    jobs.Add((await publisher.EnqueueAsync(user, c.Id, true, false, o.Languages, ct)).Id);
             return Results.Ok(new { jobs });
         });
 

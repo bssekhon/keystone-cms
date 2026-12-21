@@ -107,6 +107,7 @@ export const BADGES: Record<string, [string, string]> = {
   'Media Folder': ['F', '#0f766e'], 'View Rendering': ['R', '#a16207'], 'Placeholder Settings': ['S', '#4b5d6e'], Node: ['N', '#111'],
   'Renderings Folder': ['F', '#a16207'], 'Placeholder Settings Folder': ['F', '#4b5d6e'], Form: ['▤', '#be185d'], 'Forms Folder': ['F', '#be185d'],
   Goal: ['G', '#15803d'], Campaign: ['C', '#b45309'], 'Goals Folder': ['F', '#15803d'], 'Campaigns Folder': ['F', '#b45309'],
+  'Dictionary Entry': ['D', '#0e7490'], 'Dictionary Folder': ['F', '#0e7490'],
 };
 export function Badge({ template }: { template: string }) {
   const [l, c] = BADGES[template] ?? [template.slice(0, 1).toUpperCase(), '#6b757d'];

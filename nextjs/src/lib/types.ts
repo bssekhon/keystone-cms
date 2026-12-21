@@ -111,7 +111,23 @@ export interface PageContext {
   lang: string;
   site: SiteDetails;
   routePath: string;
+  /** The site's dictionary in this language (see t()). */
+  dictionary: Dictionary;
 }
+
+/** Keystone dictionary phrases by key (admin > Dictionary). */
+export type Dictionary = Record<string, string>;
+
+/**
+ * A dictionary phrase: t(dict, 'Search.Results', '{0} results for “{1}”.', 3, 'acme').
+ * The fallback is used when the key isn't in the dictionary (not published yet, or the CD is unreachable).
+ * {0}, {1}... are replaced by the extra arguments.
+ */
+export function t(dictionary: Dictionary, key: string, fallback: string, ...args: (string | number)[]): string {
+  const phrase = dictionary[key] || fallback;
+  return args.length ? phrase.replace(/\{(\d+)\}/g, (m, i: string) => (Number(i) < args.length ? String(args[Number(i)]) : m)) : phrase;
+}
+
 export interface ComponentProps {
   rendering: ComponentData;
   page: PageContext;
