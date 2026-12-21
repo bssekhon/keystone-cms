@@ -16,7 +16,7 @@ public sealed record DictionaryView(string Site, Guid? RootId, IReadOnlyList<str
 public sealed record DictionaryPhrases(string Language, string Site, IReadOnlyDictionary<string, string> Phrases);
 
 /// <summary>
-/// Translatable phrases for front ends ("Search", "Read more", form button texts), like a Sitecore dictionary.
+/// Translatable phrases for front ends ("Search", "Read more", form button texts).
 /// Entries are items under /keystone/dictionary with template Dictionary Entry: the item name is the key (one name for every
 /// language, like a shared field) and each language version holds the Phrase. Dictionary Folders and Folders organize them.
 /// A top-level folder named after a site ("/keystone/dictionary/globex") is that site's dictionary: its keys override the
